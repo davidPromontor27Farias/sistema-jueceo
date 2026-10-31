@@ -20,16 +20,16 @@ export function siguientePotenciaDe2(n: number): number {
 // fijos del total de competidores calificados (no la potencia de 2 más
 // grande que quepa — un Top Bracket de 16 para 21+ competidores es mucho más
 // manejable en escenario que, por ejemplo, 32). Devuelve null si ni el rango
-// más chico (3 a 7) alcanza — en ese caso no aplica preselección, se usa el
+// más chico (3 a 5) alcanza — en ese caso no aplica preselección, se usa el
 // sorteo directo (generar-bracket) para esa categoría.
 //   21 en adelante -> 16
 //   13 a 20        -> 8
-//   8 a 12         -> 4
-//   3 a 7          -> 2
+//   6 a 12         -> 4
+//   3 a 5          -> 2
 export function tamanoTopBracketPreseleccion(n: number): number | null {
     if (n >= 21) return 16;
     if (n >= 13) return 8;
-    if (n >= 8) return 4;
+    if (n >= 6) return 4;
     if (n >= 3) return 2;
     return null;
 }
