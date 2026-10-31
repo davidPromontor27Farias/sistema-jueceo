@@ -69,10 +69,22 @@ async function confirmarPagoYAsignarCompetidorId(
     }
 
     for (let intento = 0; intento < MAX_INTENTOS_ID; intento++) {
-        const cantidadExistente = await prisma.registration.count({
+        // MAX del número usado, no COUNT de filas: si algún registro con
+        // competidorId se borró en el camino (ej. duplicados de prueba,
+        // limpieza manual), COUNT queda por debajo del máximo real asignado
+        // y el candidato siguiente ya existe — eso tronaba el webhook
+        // (checkout.session.completed) tras 5 intentos seguidos chocando
+        // contra números ya tomados, dejando el pago cobrado por Stripe
+        // pero nunca marcado PAGADO ni con ticket generado.
+        const existentes = await prisma.registration.findMany({
             where: { competidorId: { startsWith: `${PREFIJO_ID_COMPETIDOR}-` } },
+            select: { competidorId: true },
         });
-        const competidorId = `${PREFIJO_ID_COMPETIDOR}-${String(cantidadExistente + 1 + intento).padStart(3, "0")}`;
+        const maxActual = existentes.reduce((max, r) => {
+            const n = parseInt(r.competidorId!.slice(PREFIJO_ID_COMPETIDOR.length + 1), 10);
+            return Number.isFinite(n) && n > max ? n : max;
+        }, 0);
+        const competidorId = `${PREFIJO_ID_COMPETIDOR}-${String(maxActual + 1 + intento).padStart(3, "0")}`;
 
         try {
             await prisma.registration.update({
