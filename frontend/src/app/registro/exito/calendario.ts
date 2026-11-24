@@ -1,5 +1,3 @@
-import { EVENTO_FIN_ICS, EVENTO_INICIO_ICS, EVENTO_NOMBRE, EVENTO_UBICACION } from "@/config/catalog";
-
 function formatearFechaICS(fecha: Date): string {
     return fecha.toISOString().replace(/[-:]/g, "").split(".")[0] + "Z";
 }
@@ -8,7 +6,17 @@ function escaparTextoICS(texto: string): string {
     return texto.replace(/([,;])/g, "\\$1");
 }
 
-export function descargarInvitacionCalendario(competidorId: string | null): void {
+export type EventoInvitacionCalendario = {
+    nombre: string;
+    fechaInicio: string;
+    fechaFin: string;
+    ubicacion: string | null;
+};
+
+export function descargarInvitacionCalendario(
+    competidorId: string | null,
+    evento: EventoInvitacionCalendario,
+): void {
     const descripcion = competidorId
         ? `Tu registro fue confirmado. ID de acceso: ${competidorId}. Presenta tu QR en la entrada.`
         : "Tu registro fue confirmado. Presenta tu QR en la entrada.";
@@ -20,11 +28,11 @@ export function descargarInvitacionCalendario(competidorId: string | null): void
         "BEGIN:VEVENT",
         `UID:${crypto.randomUUID()}@thebossbreaking`,
         `DTSTAMP:${formatearFechaICS(new Date())}`,
-        `DTSTART:${formatearFechaICS(EVENTO_INICIO_ICS)}`,
-        `DTEND:${formatearFechaICS(EVENTO_FIN_ICS)}`,
-        `SUMMARY:${escaparTextoICS(EVENTO_NOMBRE)}`,
+        `DTSTART:${formatearFechaICS(new Date(evento.fechaInicio))}`,
+        `DTEND:${formatearFechaICS(new Date(evento.fechaFin))}`,
+        `SUMMARY:${escaparTextoICS(evento.nombre)}`,
         `DESCRIPTION:${escaparTextoICS(descripcion)}`,
-        `LOCATION:${escaparTextoICS(EVENTO_UBICACION)}`,
+        `LOCATION:${escaparTextoICS(evento.ubicacion ?? "")}`,
         "END:VEVENT",
         "END:VCALENDAR",
     ].join("\r\n");

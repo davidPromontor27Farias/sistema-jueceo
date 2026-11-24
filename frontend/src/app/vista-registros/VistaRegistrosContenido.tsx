@@ -31,7 +31,7 @@ export default function VistaRegistrosContenido() {
             }
             setError(null);
             setDatos(resultado.data);
-            setCategoriaActiva((actual) => actual ?? resultado.data.categorias[0]?.categoria ?? null);
+            setCategoriaActiva((actual) => actual ?? resultado.data.categorias[0]?.categoriaId ?? null);
         };
 
         poll();
@@ -51,19 +51,19 @@ export default function VistaRegistrosContenido() {
     }
 
     const activa: CategoriaVistaRegistros | undefined =
-        datos.categorias.find((c) => c.categoria === categoriaActiva) ?? datos.categorias[0];
+        datos.categorias.find((c) => c.categoriaId === categoriaActiva) ?? datos.categorias[0];
 
     return (
         <div className="mt-2 flex min-h-0 w-full flex-1 flex-col">
             <div className="flex shrink-0 flex-wrap justify-center gap-2">
                 {datos.categorias.map((c) => (
                     <button
-                        key={c.categoria}
+                        key={c.categoriaId}
                         type="button"
-                        onClick={() => setCategoriaActiva(c.categoria)}
+                        onClick={() => setCategoriaActiva(c.categoriaId)}
                         className={[
                             "rounded-md border px-3 py-1.5 text-sm font-semibold uppercase tracking-wide transition-colors",
-                            c.categoria === activa?.categoria
+                            c.categoriaId === activa?.categoriaId
                                 ? "border-boss-red bg-boss-red/10 text-white"
                                 : "border-boss-border text-boss-gray hover:border-boss-red hover:text-white",
                         ].join(" ")}

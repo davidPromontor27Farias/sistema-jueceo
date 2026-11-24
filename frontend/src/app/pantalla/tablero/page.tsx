@@ -11,7 +11,6 @@ import {
     type Enfrentamiento,
     type ResultadoPreseleccionItem,
 } from "@/lib/adminApi";
-import { ModoPruebaBadge } from "../ModoPruebaBadge";
 import { GridRosterPreseleccion } from "../SecuenciaPreseleccion";
 
 const INTERVALO_MS = 3000;
@@ -75,7 +74,7 @@ function TableroBatalla({ datos }: { datos: Extract<DatosTablero, { tipo: "batal
 
                 <div className="min-w-0 text-right">
                     <h2 className="truncate font-display text-xl uppercase italic leading-none text-white sm:text-4xl pr-1 sm:pr-2">
-                        {datos.categoria.label}
+                        {datos.categoria.nombre}
                     </h2>
                     {ronda && (
                         <p
@@ -285,7 +284,7 @@ function TableroContenido() {
 
             const candidatasBatalla = await Promise.all(
                 enCurso.map(async (categoria) => {
-                    const resEnfrentamientos = await getEnfrentamientos(categoria.categoria);
+                    const resEnfrentamientos = await getEnfrentamientos(categoria.id);
                     const enfrentamientos = resEnfrentamientos.ok ? resEnfrentamientos.data.enfrentamientos : [];
                     return { categoria, enfrentamientos };
                 }),
@@ -317,7 +316,7 @@ function TableroContenido() {
             if (enPreseleccion.length > 0) {
                 const conResultados = await Promise.all(
                     enPreseleccion.map(async (categoria) => {
-                        const resResultados = await getResultadosPreseleccion(categoria.categoria);
+                        const resResultados = await getResultadosPreseleccion(categoria.id);
                         return { categoria, resultados: resResultados.ok ? resResultados.data.resultados : [] };
                     }),
                 );
@@ -367,7 +366,6 @@ function TableroContenido() {
     // sin necesidad de scroll (se ajustan de alto solas).
     return (
         <main className="relative flex h-screen w-screen flex-col overflow-hidden bg-boss-black">
-            <ModoPruebaBadge />
             {/* Fondo tipo "aurora": dos manchas de color grandes y difuminadas que
                 se desplazan muy lento (mismos colores azul/rojo del resto del
                 sistema) más chispas flotando — le dan vida al negro plano sin
@@ -418,7 +416,7 @@ function TableroContenido() {
                     <div className="flex shrink-0 items-center justify-center">
                         <div className="relative -skew-x-6 border-y-2 border-boss-red bg-gradient-to-r from-boss-red-dark via-boss-red to-boss-red-dark px-10 py-1.5 shadow-lg shadow-boss-red/30">
                             <h2 className="skew-x-6 whitespace-nowrap font-display text-xl uppercase tracking-[0.25em] text-white sm:text-3xl">
-                                {datos.categoria.label}
+                                {datos.categoria.nombre}
                             </h2>
                         </div>
                     </div>

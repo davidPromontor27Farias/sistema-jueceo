@@ -49,6 +49,7 @@ export default function QrStatus() {
                     competidorId: data.competidorId ?? null,
                     qrDataUrl: data.qrDataUrl,
                     fotoUrl: data.fotoUrl ?? null,
+                    evento: data.evento ?? null,
                 });
                 return;
             }

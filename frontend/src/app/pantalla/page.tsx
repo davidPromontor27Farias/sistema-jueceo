@@ -3,12 +3,12 @@
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Image from "next/image";
-import { CATEGORIAS } from "@/config/catalog";
 import {
     getCategoriasEstado,
     getEnfrentamientos,
     getPantallaEstado,
     getResultadosPreseleccion,
+    type CategoriaEstado,
     type Enfrentamiento,
     type EstatusCompetencia,
     type PantallaEstado,
@@ -17,7 +17,6 @@ import {
 import { SecuenciaOverlay, useSecuenciaBatalla } from "./SecuenciaBatalla";
 import { RecapPreseleccionOverlay, TableroPreseleccion, useRecapPreseleccion } from "./SecuenciaPreseleccion";
 import { BracketMirror } from "./BracketMirror";
-import { ModoPruebaBadge } from "./ModoPruebaBadge";
 
 const INTERVALO_MS = 3000;
 
@@ -43,6 +42,7 @@ function PantallaPublicaContenido() {
     const [todosLosEnfrentamientos, setTodosLosEnfrentamientos] = useState<Enfrentamiento[]>([]);
     const [resultadosPreseleccion, setResultadosPreseleccion] = useState<ResultadoPreseleccionItem[]>([]);
     const [estatusPorCategoria, setEstatusPorCategoria] = useState<Record<string, EstatusCompetencia>>({});
+    const [categorias, setCategorias] = useState<CategoriaEstado[]>([]);
 
     useEffect(() => {
         let cancelado = false;
@@ -70,7 +70,8 @@ function PantallaPublicaContenido() {
         const poll = async () => {
             const resultado = await getCategoriasEstado();
             if (!cancelado && resultado.ok) {
-                setEstatusPorCategoria(Object.fromEntries(resultado.data.categorias.map((c) => [c.categoria, c.estatus])));
+                setCategorias(resultado.data.categorias);
+                setEstatusPorCategoria(Object.fromEntries(resultado.data.categorias.map((c) => [c.id, c.estatus])));
             }
         };
         poll();
@@ -82,14 +83,14 @@ function PantallaPublicaContenido() {
     }, []);
 
     useEffect(() => {
-        if (!estado?.categoriaEnfocada) {
+        if (!estado?.categoriaEnfocadaId) {
             return;
         }
 
         // Se sondea aunque la vista esté APAGADA: la secuencia VS/cronómetro/
         // ganador (useSecuenciaBatalla) debe poder arrancar sin importar qué
         // vista esté seleccionada.
-        const categoria = estado.categoriaEnfocada;
+        const categoria = estado.categoriaEnfocadaId;
         let cancelado = false;
         const poll = async () => {
             const resultado = await getEnfrentamientos(categoria);
@@ -101,18 +102,18 @@ function PantallaPublicaContenido() {
             cancelado = true;
             clearInterval(id);
         };
-    }, [estado?.categoriaEnfocada]);
+    }, [estado?.categoriaEnfocadaId]);
 
     // Ranking de Preselección: corre sin importar la vista elegida (incluso
     // con la pantalla APAGADA), tanto para el tablero por escenario
     // (TableroPreseleccion) como para el recorrido de resultados al terminar
     // (useRecapPreseleccion).
     useEffect(() => {
-        if (!estado?.categoriaEnfocada) {
+        if (!estado?.categoriaEnfocadaId) {
             return;
         }
 
-        const categoria = estado.categoriaEnfocada;
+        const categoria = estado.categoriaEnfocadaId;
         let cancelado = false;
         const poll = async () => {
             const resultado = await getResultadosPreseleccion(categoria);
@@ -124,7 +125,7 @@ function PantallaPublicaContenido() {
             cancelado = true;
             clearInterval(id);
         };
-    }, [estado?.categoriaEnfocada]);
+    }, [estado?.categoriaEnfocadaId]);
 
     // Vista de Ganadores: un campeón por categoría en todo el evento, no solo
     // de la categoría enfocada, así que se sondea aparte y sin filtro.
@@ -154,9 +155,10 @@ function PantallaPublicaContenido() {
     // ofrecerlos evita que una recarga de /pantalla los reproduzca de nuevo
     // por encima de Brackets/Ganadores (ver el poll de estatusPorCategoria
     // arriba).
-    const estatusCategoriaEnfocada = estado?.categoriaEnfocada ? estatusPorCategoria[estado.categoriaEnfocada] : undefined;
+    const nombrePorCategoriaId = new Map(categorias.map((c) => [c.id, c.nombre]));
+    const estatusCategoriaEnfocada = estado?.categoriaEnfocadaId ? estatusPorCategoria[estado.categoriaEnfocadaId] : undefined;
     const permitirRecap = estatusCategoriaEnfocada === "PRESELECCION" || estatusCategoriaEnfocada === "REPECHAJE_DESEMPATE";
-    const recapPreseleccion = useRecapPreseleccion(estado?.categoriaEnfocada ?? null, permitirRecap, resultadosPreseleccion);
+    const recapPreseleccion = useRecapPreseleccion(estado?.categoriaEnfocadaId ?? null, permitirRecap, resultadosPreseleccion);
 
     // En la práctica nunca se solapan (una categoría está en un solo estatus
     // a la vez: PRESELECCION o EN_CURSO), pero por robustez la secuencia de
@@ -164,7 +166,6 @@ function PantallaPublicaContenido() {
     if (secuencia.fase !== "normal") {
         return (
             <>
-                <ModoPruebaBadge />
                 <SecuenciaOverlay
                     fase={secuencia.fase}
                     enfrentamiento={secuencia.enfrentamiento}
@@ -172,6 +173,9 @@ function PantallaPublicaContenido() {
                     vuelta={secuencia.vuelta}
                     totalVueltas={secuencia.totalVueltas}
                     todosLosEnfrentamientos={enfrentamientos}
+                    categoriaNombre={
+                        (secuencia.enfrentamiento && nombrePorCategoriaId.get(secuencia.enfrentamiento.categoriaId)) ?? "—"
+                    }
                 />
             </>
         );
@@ -180,12 +184,11 @@ function PantallaPublicaContenido() {
     // Tablero de Preselección: con ?escenario=<id> (pantalla física de un
     // escenario) muestra solo esa columna; sin el param, una columna por
     // cada escenario con competidores en esta categoría.
-    if (permitirRecap && estado?.categoriaEnfocada && resultadosPreseleccion.length > 0) {
+    if (permitirRecap && estado?.categoriaEnfocadaId && resultadosPreseleccion.length > 0) {
         return (
             <>
-                <ModoPruebaBadge />
                 <TableroPreseleccion
-                    categoria={estado.categoriaEnfocada}
+                    categoriaNombre={nombrePorCategoriaId.get(estado.categoriaEnfocadaId) ?? "—"}
                     resultados={resultadosPreseleccion}
                     escenarioId={escenarioParam}
                 />
@@ -193,11 +196,13 @@ function PantallaPublicaContenido() {
         );
     }
 
-    if (recapPreseleccion.activo && estado?.categoriaEnfocada) {
+    if (recapPreseleccion.activo && estado?.categoriaEnfocadaId) {
         return (
             <>
-                <ModoPruebaBadge />
-                <RecapPreseleccionOverlay estado={recapPreseleccion} categoria={estado.categoriaEnfocada} />
+                <RecapPreseleccionOverlay
+                    estado={recapPreseleccion}
+                    categoriaNombre={nombrePorCategoriaId.get(estado.categoriaEnfocadaId) ?? "—"}
+                />
             </>
         );
     }
@@ -205,14 +210,15 @@ function PantallaPublicaContenido() {
     if (!estado || estado.vista === "APAGADA") {
         return (
             <main className="flex min-h-screen items-center justify-center bg-boss-black">
-                <ModoPruebaBadge />
                 <Image src="/the-boss-logo.png" alt="THE BOSS — Breaking Battles" width={350} height={233} />
             </main>
         );
     }
 
     const tituloCategoria =
-        estado.vista !== "GANADORES" && estado.categoriaEnfocada ? CATEGORIAS[estado.categoriaEnfocada] : null;
+        estado.vista !== "GANADORES" && estado.categoriaEnfocadaId
+            ? (nombrePorCategoriaId.get(estado.categoriaEnfocadaId) ?? null)
+            : null;
     const esVistaBrackets = estado.vista === "BRACKETS";
 
     return (
@@ -221,7 +227,6 @@ function PantallaPublicaContenido() {
                 esVistaBrackets ? "flex h-screen flex-col overflow-hidden py-6" : "min-h-screen py-10"
             }`}
         >
-            <ModoPruebaBadge />
             {!esVistaBrackets && (
                 <Image src="/the-boss-logo.png" alt="THE BOSS — Breaking Battles" width={150} height={100} className="mx-auto" />
             )}
@@ -242,7 +247,9 @@ function PantallaPublicaContenido() {
                 {estado.vista === "BRACKETS" && <BracketMirror enfrentamientos={enfrentamientos} />}
                 {estado.vista === "ENFRENTAMIENTOS" && <VistaEnfrentamientosEnCurso enfrentamientos={enfrentamientos} />}
                 {estado.vista === "RESULTADOS" && <VistaResultados enfrentamientos={enfrentamientos} />}
-                {estado.vista === "GANADORES" && <VistaGanadores enfrentamientos={todosLosEnfrentamientos} />}
+                {estado.vista === "GANADORES" && (
+                    <VistaGanadores enfrentamientos={todosLosEnfrentamientos} categorias={categorias} />
+                )}
             </div>
         </main>
     );
@@ -307,7 +314,7 @@ function inicialesDe(nombre: string): string {
     return iniciales || "?";
 }
 
-function TarjetaCampeon({ enfrentamiento }: { enfrentamiento: Enfrentamiento }) {
+function TarjetaCampeon({ enfrentamiento, categoriaNombre }: { enfrentamiento: Enfrentamiento; categoriaNombre: string }) {
     const ganador = enfrentamiento.ganador;
     const nombre = nombreCompetidor(ganador);
     const ganoA = ganador?.id === enfrentamiento.competidorA?.id;
@@ -332,7 +339,7 @@ function TarjetaCampeon({ enfrentamiento }: { enfrentamiento: Enfrentamiento }) 
                 )}
             </div>
             <p className="text-[10px] font-semibold uppercase tracking-widest text-boss-gray sm:text-xs">
-                {CATEGORIAS[enfrentamiento.categoria]}
+                {categoriaNombre}
             </p>
             <p className="mt-0.5 font-display text-base uppercase leading-tight text-boss-green sm:text-xl">{nombre}</p>
             {puntaje != null && (
@@ -347,8 +354,9 @@ function TarjetaCampeon({ enfrentamiento }: { enfrentamiento: Enfrentamiento }) 
 // "Final" es siempre el nombre de la última ronda de cada categoría (ver
 // nombreRonda en el backend), así que filtrar por eso da el campeón real de
 // cada una, sin importar cuántas rondas haya tenido.
-function VistaGanadores({ enfrentamientos }: { enfrentamientos: Enfrentamiento[] }) {
+function VistaGanadores({ enfrentamientos, categorias }: { enfrentamientos: Enfrentamiento[]; categorias: CategoriaEstado[] }) {
     const campeones = enfrentamientos.filter((e) => e.ronda === "Final" && e.estatus === "FINALIZADO" && e.ganador);
+    const nombrePorCategoriaId = new Map(categorias.map((c) => [c.id, c.nombre]));
 
     if (campeones.length === 0) {
         return <p className="text-boss-gray">Todavía no hay campeones definidos.</p>;
@@ -357,7 +365,11 @@ function VistaGanadores({ enfrentamientos }: { enfrentamientos: Enfrentamiento[]
     return (
         <div className="mx-auto mt-16 flex max-w-5xl flex-wrap items-start justify-center gap-x-3 gap-y-8 sm:mt-24 sm:gap-x-4 sm:gap-y-12">
             {campeones.map((e) => (
-                <TarjetaCampeon key={e.id} enfrentamiento={e} />
+                <TarjetaCampeon
+                    key={e.id}
+                    enfrentamiento={e}
+                    categoriaNombre={nombrePorCategoriaId.get(e.categoriaId) ?? "—"}
+                />
             ))}
         </div>
     );

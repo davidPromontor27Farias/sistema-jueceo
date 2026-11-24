@@ -1,5 +1,4 @@
 import { Document, Page, View, Text, Image, StyleSheet, Svg, Path, G } from "@react-pdf/renderer";
-import { EVENTO_FECHA_LABEL, EVENTO_UBICACION } from "@/config/catalog";
 
 // Usa las fuentes base14 estándar de PDF (Helvetica / Helvetica-Bold), ya
 // incluidas en @react-pdf/renderer sin necesidad de registrar archivos .ttf.
@@ -179,6 +178,11 @@ export interface PasePdfDatos {
     competidorId: string | null;
     qrDataUrl: string;
     fotoUrl: string | null;
+    // Etiqueta de fecha(s) ya formateada (ej. "20 MAR" o "20 MAR Y 21 MAR") y
+    // ubicación del evento real — las resuelve PaseConfirmado.tsx, que es
+    // quien tiene los datos del evento (con respaldo a catalog.ts si faltan).
+    fechaLabel: string;
+    ubicacion: string;
     // En el navegador "/the-boss-logo.png" se resuelve contra el sitio; para
     // generar PDFs fuera del navegador (ver scripts/) se pasa el Buffer del
     // archivo ya leído (evita que react-pdf intente resolverlo como URL).
@@ -192,6 +196,8 @@ export function PaseDocument({
     competidorId,
     qrDataUrl,
     fotoUrl,
+    fechaLabel,
+    ubicacion,
     logoSrc = "/the-boss-logo.png",
 }: PasePdfDatos) {
     return (
@@ -232,8 +238,8 @@ export function PaseDocument({
                     </View>
 
                     <View style={styles.piePunteado}>
-                        <Text style={styles.piePunteadoTexto}>{EVENTO_FECHA_LABEL}</Text>
-                        <Text style={styles.piePunteadoTexto}>{EVENTO_UBICACION}</Text>
+                        <Text style={styles.piePunteadoTexto}>{fechaLabel}</Text>
+                        <Text style={styles.piePunteadoTexto}>{ubicacion}</Text>
                     </View>
 
                     <View style={styles.banner}>

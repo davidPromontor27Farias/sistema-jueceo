@@ -67,7 +67,7 @@ function generarRondasFantasma(reales: Enfrentamiento[]): Enfrentamiento[] {
         return reales;
     }
 
-    const categoria = ronda1[0]!.categoria;
+    const categoriaId = ronda1[0]!.categoriaId;
     const resultado = [...reales];
     let countAnterior = reales.filter((e) => e.rondaNumero === rondaMaxReal).length;
 
@@ -103,7 +103,7 @@ function generarRondasFantasma(reales: Enfrentamiento[]): Enfrentamiento[] {
 
             resultado.push({
                 id,
-                categoria,
+                categoriaId,
                 ronda: nombre,
                 rondaNumero: ronda,
                 orden,
@@ -116,6 +116,8 @@ function generarRondasFantasma(reales: Enfrentamiento[]): Enfrentamiento[] {
                 turnoACortadoEn: null,
                 turnoBCortadoEn: null,
                 bailesFinalizadosEn: null,
+                pausadoEn: null,
+                pausaAcumuladaMs: 0,
                 numeroDesempate: 0,
                 rondasBaile: 1,
                 puntajeA: null,

@@ -1,17 +1,14 @@
 import { useFormContext } from "react-hook-form";
 import Image from "next/image";
-import {
-    CATEGORIAS,
-    calcularPrecioTotal,
-    formatearMXN,
-    paqueteElegiblePreventa,
-    preventaVigentePorFecha,
-} from "@/config/catalog";
+import { formatearMXN } from "@/config/catalog";
+import { calcularPrecioTotalCatalogo, preventaVigentePorFechaCatalogo } from "@/lib/api";
 import type { RegistrationFormValues } from "@/types/registrationForm";
 import type { PreventaEstado } from "@/lib/api";
 import { Field, inputClass } from "../components/Field";
+import { useCatalogoEvento } from "../CatalogoEventoContext";
 
 export function StepResumen({ preventaEstado }: { preventaEstado: PreventaEstado | null }) {
+    const catalogo = useCatalogoEvento();
     const {
         watch,
         register,
@@ -21,31 +18,39 @@ export function StepResumen({ preventaEstado }: { preventaEstado: PreventaEstado
     const tipoParticipacion = watch("tipoParticipacion");
     const nombres = watch("nombres");
     const apellidos = watch("apellidos");
-    const categoria = watch("categoria");
+    const categoriaId = watch("categoriaId");
     const ciudad = watch("ciudad");
     const academiaCrew = watch("academiaCrew");
-    const paqueteBase = watch("paqueteBase");
+    const paqueteId = watch("paqueteId");
     const workshopsSeleccionados = watch("workshopsSeleccionados") ?? [];
     const workshopsOpenStyleSeleccionados = watch("workshopsOpenStyleSeleccionados") ?? [];
     const agregarOpenStyle = watch("agregarOpenStyle") ?? false;
     const fotoUrl = watch("fotoUrl");
 
     const esPublico = tipoParticipacion === "PUBLICO";
+    const categoriaSeleccionada = catalogo.categorias.find((c) => c.id === categoriaId);
+    const paqueteSeleccionado = catalogo.paquetes.find((p) => p.id === paqueteId);
+
     // Mientras se confirma con el backend, se usa solo la fecha como aproximación;
     // el backend siempre recalcula el total real al pagar.
-    const preventaActiva = preventaEstado?.activa ?? preventaVigentePorFecha();
-    const precioTotal = paqueteBase
-        ? calcularPrecioTotal(paqueteBase, workshopsSeleccionados, workshopsOpenStyleSeleccionados, {
-              agregarOpenStyle,
-              preventaActiva,
-          })
-        : 0;
+    const preventaActiva = preventaEstado?.activa ?? preventaVigentePorFechaCatalogo(catalogo.evento);
+    const precioTotal =
+        catalogo.evento && paqueteSeleccionado
+            ? calcularPrecioTotalCatalogo(
+                  catalogo.evento,
+                  paqueteSeleccionado,
+                  catalogo.workshops,
+                  workshopsSeleccionados,
+                  workshopsOpenStyleSeleccionados,
+                  { agregarOpenStyle, preventaActiva },
+              )
+            : 0;
 
-    const calificaParaPreventa = preventaActiva && !!paqueteBase && paqueteElegiblePreventa(paqueteBase);
+    const calificaParaPreventa = preventaActiva && !!paqueteSeleccionado && paqueteSeleccionado.elegiblePreventa;
 
     const filas: { label: string; valor: string }[] = [
         { label: "Nombre", valor: `${nombres ?? ""} ${apellidos ?? ""}`.trim() || "—" },
-        { label: "Categoría", valor: categoria ? CATEGORIAS[categoria] : "—" },
+        { label: "Categoría", valor: categoriaSeleccionada?.nombre ?? "—" },
         { label: "Ciudad", valor: ciudad || "—" },
         ...(esPublico ? [] : [{ label: "Academia / Crew", valor: academiaCrew || "Ninguna" }]),
         ...(agregarOpenStyle ? [{ label: "Extra", valor: "Open Style 1 vs 1" }] : []),
@@ -69,11 +74,11 @@ export function StepResumen({ preventaEstado }: { preventaEstado: PreventaEstado
             {calificaParaPreventa && (
                 <div className="mb-4 rounded-md border border-boss-green/40 bg-boss-green/10 px-4 py-3 text-left">
                     <p className="font-display text-sm text-center uppercase tracking-widest text-boss-green">
-                         ¡Estás dentro de los primeros 50 lugares!
+                         ¡Estás dentro de los primeros lugares!
                     </p>
                     <p className="mt-1 text-xl text-boss-gray">
-                        Se te aplicará automáticamente un 20% de descuento de la Preventa Fundadores
-                        
+                        Se te aplicará automáticamente el descuento de la Preventa Fundadores
+
                         .
                     </p>
                 </div>

@@ -15,13 +15,13 @@ export function StepContacto() {
 
     const fechaNacimiento = watch("fechaNacimiento");
     const fotoUrl = watch("fotoUrl");
-    const paqueteBase = watch("paqueteBase");
+    const tipoParticipacion = watch("tipoParticipacion");
     const [subiendo, setSubiendo] = useState(false);
     const [errorFoto, setErrorFoto] = useState<string | null>(null);
 
     const edad = fechaNacimiento ? calcularEdadDesde(new Date(fechaNacimiento)) : NaN;
     const esMenorDeEdad = !Number.isNaN(edad) && edad < 18;
-    const fotoDeshabilitada = paqueteBase === "PUBLICO_GENERAL";
+    const fotoDeshabilitada = tipoParticipacion === "PUBLICO";
 
     const onFotoSeleccionada = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const archivo = e.target.files?.[0];

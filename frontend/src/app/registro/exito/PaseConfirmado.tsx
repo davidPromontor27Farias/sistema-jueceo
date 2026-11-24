@@ -2,7 +2,14 @@
 
 import Image from "next/image";
 import { useState } from "react";
-import { EVENTO_DIA_1_LABEL, EVENTO_DIA_2_LABEL, EVENTO_UBICACION } from "@/config/catalog";
+import {
+    EVENTO_DIA_1_LABEL,
+    EVENTO_DIA_2_LABEL,
+    EVENTO_UBICACION,
+    EVENTO_NOMBRE,
+    EVENTO_INICIO_ICS,
+    EVENTO_FIN_ICS,
+} from "@/config/catalog";
 import { CalendarIcon, CrownIcon, PdfIcon, PinIcon, TigerClawIcon } from "./icons";
 import { descargarInvitacionCalendario } from "./calendario";
 
@@ -14,15 +21,35 @@ export type PaseConfirmadoDatos = {
     competidorId: string | null;
     qrDataUrl: string;
     fotoUrl: string | null;
+    // Datos del evento real al que pertenece este registro — null solo para
+    // filas históricas de antes de Sub-fase A ("Eventos dinámicos"), que no
+    // tienen eventoId; en ese caso se cae a las constantes estáticas de
+    // catalog.ts (mismo patrón de respaldo que ya usa categoriaLabel arriba).
+    evento: { nombre: string; fechaInicio: string; fechaFin: string; ubicacion: string | null } | null;
 };
 
-// Tarjeta de confirmación (pase + QR + descarga de PDF + calendario), común
-// a ambos flujos de registro: el real (QrStatus.tsx, tras confirmar el pago
-// con Stripe) y el Evento de Prueba (RegistroWizard.tsx, de una vez al
-// enviar el formulario, sin pago de por medio).
+const MESES_ABREV = ["ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"];
+
+// Las fechas del evento se guardan como fecha de calendario pura a medianoche
+// UTC (ver FormularioNuevoEvento en el admin) — se formatea con getUTC* para
+// no repetir el bug de "un día de diferencia" por zona horaria local.
+function formatearDiaMes(fecha: Date): string {
+    return `${fecha.getUTCDate()} ${MESES_ABREV[fecha.getUTCMonth()]}`;
+}
+
+// Tarjeta de confirmación (pase + QR + descarga de PDF + calendario), que se
+// muestra en QrStatus.tsx tras confirmarse el pago con Stripe.
 export function PaseConfirmado(datos: PaseConfirmadoDatos) {
     const [generandoPdf, setGenerandoPdf] = useState(false);
     const esPublico = datos.tipoBoleto === "GENERAL";
+
+    const eventoFechaInicio = datos.evento ? new Date(datos.evento.fechaInicio) : null;
+    const eventoFechaFin = datos.evento ? new Date(datos.evento.fechaFin) : null;
+    const dia1Label = eventoFechaInicio ? formatearDiaMes(eventoFechaInicio) : EVENTO_DIA_1_LABEL;
+    const dia2Label = eventoFechaFin ? formatearDiaMes(eventoFechaFin) : EVENTO_DIA_2_LABEL;
+    const mismoDia = !!eventoFechaInicio && !!eventoFechaFin && eventoFechaInicio.getTime() === eventoFechaFin.getTime();
+    const ubicacionLabel = datos.evento?.ubicacion ?? EVENTO_UBICACION;
+    const fechaLabelPdf = mismoDia ? dia1Label : `${dia1Label} Y ${dia2Label}`;
 
     // @react-pdf/renderer resuelve <Image src="https://..."> con su propio
     // fetch interno, y si ese fetch falla (por la razón que sea) simplemente
@@ -76,6 +103,8 @@ export function PaseConfirmado(datos: PaseConfirmadoDatos) {
                     competidorId={datos.competidorId}
                     qrDataUrl={datos.qrDataUrl}
                     fotoUrl={fotoBase64}
+                    fechaLabel={fechaLabelPdf}
+                    ubicacion={ubicacionLabel}
                 />,
             ).toBlob();
             const url = URL.createObjectURL(blob);
@@ -163,12 +192,16 @@ export function PaseConfirmado(datos: PaseConfirmadoDatos) {
 
                         <div className="flex items-center gap-3 border-t border-dashed border-boss-border pt-4 text-base uppercase tracking-widest text-boss-gray">
                             <span className="flex items-center gap-2">
-                                <CalendarIcon className="h-5 w-5" /> {EVENTO_DIA_1_LABEL}
+                                <CalendarIcon className="h-5 w-5" /> {dia1Label}
                             </span>
-                            <span className="text-boss-border">|</span>
-                            <span>{EVENTO_DIA_2_LABEL}</span>
+                            {!mismoDia && (
+                                <>
+                                    <span className="text-boss-border">|</span>
+                                    <span>{dia2Label}</span>
+                                </>
+                            )}
                             <span className="flex items-center gap-2">
-                                <PinIcon className="h-5 w-5" /> {EVENTO_UBICACION}
+                                <PinIcon className="h-5 w-5" /> {ubicacionLabel}
                             </span>
                         </div>
                     </div>
@@ -223,7 +256,14 @@ export function PaseConfirmado(datos: PaseConfirmadoDatos) {
                 </button>
                 <button
                     type="button"
-                    onClick={() => descargarInvitacionCalendario(datos.competidorId)}
+                    onClick={() =>
+                        descargarInvitacionCalendario(datos.competidorId, {
+                            nombre: datos.evento?.nombre ?? EVENTO_NOMBRE,
+                            fechaInicio: datos.evento?.fechaInicio ?? EVENTO_INICIO_ICS.toISOString(),
+                            fechaFin: datos.evento?.fechaFin ?? EVENTO_FIN_ICS.toISOString(),
+                            ubicacion: ubicacionLabel,
+                        })
+                    }
                     className="flex items-center justify-center gap-3 rounded-md border-2 border-red-600 px-5 py-3 text-lg font-bold uppercase tracking-wide text-white shadow-[0_0_8px_rgba(220,38,38,0.9),0_0_18px_rgba(220,38,38,0.6),0_0_32px_rgba(220,38,38,0.4)] transition-all hover:shadow-[0_0_12px_rgba(220,38,38,1),0_0_28px_rgba(220,38,38,0.8),0_0_48px_rgba(220,38,38,0.5)]"
                 >
                     <CalendarIcon className="h-7 w-7" /> Agregar al Calendario

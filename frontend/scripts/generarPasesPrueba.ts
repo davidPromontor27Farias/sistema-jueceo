@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import ReactPDF from "@react-pdf/renderer";
 import { PaseDocument } from "../src/app/registro/exito/PaseDocument";
+import { EVENTO_FECHA_LABEL, EVENTO_UBICACION } from "../src/config/catalog";
 
 const CARPETA_TICKETS = path.join(__dirname, "..", "..", "backend", "tickets-prueba");
 const CARPETA_SALIDA = path.join(CARPETA_TICKETS, "pases-pdf");
@@ -81,6 +82,8 @@ async function main() {
             competidorId: registro.competidorId || null,
             qrDataUrl: qrDataUrlDesdeArchivo(registro.archivoQR),
             fotoUrl: null,
+            fechaLabel: EVENTO_FECHA_LABEL,
+            ubicacion: EVENTO_UBICACION,
             logoSrc: LOGO_BUFFER,
         });
 

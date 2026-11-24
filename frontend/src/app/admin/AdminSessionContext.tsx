@@ -13,8 +13,7 @@ const AdminSessionContext = createContext<SesionAdmin | null>(null);
 // desactiva) MIENTRAS ese juez ya tiene la sesión abierta, su `escenarioId`
 // se queda pegado con el valor de cuando inició sesión: seguía viendo "no
 // tienes escenario asignado" (o el escenario viejo) hasta cerrar sesión y
-// volver a entrar a mano. Mismo intervalo que ya usa el badge de Evento de
-// Prueba en el layout.
+// volver a entrar a mano.
 const INTERVALO_REFRESCO_MS = 10_000;
 
 // Envuelve todo el área /admin/(protected): consulta la sesión al montar y

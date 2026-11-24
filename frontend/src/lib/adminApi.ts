@@ -26,15 +26,61 @@ export type Escenario = {
     updatedAt: string;
 };
 
+export type EstatusEvento = "BORRADOR" | "ACTIVO" | "FINALIZADO" | "ARCHIVADO";
+export type Evento = {
+    id: string;
+    nombre: string;
+    slug: string;
+    estatus: EstatusEvento;
+    fechaInicio: string;
+    fechaFin: string;
+    ubicacion: string | null;
+    precioWorkshopBundle3MXNCentavos: number | null;
+    precioOpenStyleAddonMXNCentavos: number | null;
+    preventaFechaInicio: string | null;
+    preventaFechaFin: string | null;
+    preventaCupoMaximo: number | null;
+    preventaPorcentajeDescuento: number | null;
+    // Contenido del panel de marca en /registro — null/[] = usa el texto e
+    // imagen por defecto del frontend (ver HeroBody en RegistroWizard.tsx).
+    heroTitulo: string | null;
+    heroBullets: string[];
+    heroImagenUrl: string | null;
+    createdAt: string;
+    updatedAt: string;
+};
+
+export type TipoParticipacion = "COMPETIDOR" | "PUBLICO";
+
 export type EstatusCompetencia = "NO_INICIADA" | "PRESELECCION" | "REPECHAJE_DESEMPATE" | "EN_CURSO" | "FINALIZADA";
-export type CategoriaEstado = {
-    categoria: Categoria;
-    label: string;
+// Categoría de UN evento (reemplaza el enum fijo Categoria) + su estado en
+// vivo de competencia. Ver CategoriaEvento en el backend.
+export type CategoriaEvento = {
+    id: string;
+    eventoId: string;
+    nombre: string;
+    comentario: string | null;
+    minEdad: number | null;
+    maxEdad: number | null;
+    sexoPermitido: ("MASCULINO" | "FEMENINO")[];
+    tipoParticipacion: TipoParticipacion;
+    usaPreseleccion: boolean;
+    esOpenStyle: boolean;
+    orden: number;
     estatus: EstatusCompetencia;
+    totalRondas: number | null;
     // Solo se puede fijar mientras estatus sigue en NO_INICIADA (ver PATCH
-    // /categorias/:categoria en el backend) — una vez arrancada la
+    // /categorias/:categoriaId en el backend) — una vez arrancada la
     // Preselección queda fijo para esa categoría.
     preseleccionDosRondas: boolean;
+};
+// Versión liviana que manda GET /api/competencia/categorias (pantalla/resultados/competencia).
+export type CategoriaEstado = {
+    id: string;
+    nombre: string;
+    estatus: EstatusCompetencia;
+    preseleccionDosRondas: boolean;
+    usaPreseleccion: boolean;
 };
 
 export type EstatusEnfrentamiento = "PENDIENTE" | "EN_CURSO" | "FINALIZADO";
@@ -59,7 +105,7 @@ export type DesglosePuntaje = {
 
 export type Enfrentamiento = {
     id: string;
-    categoria: Categoria;
+    categoriaId: string;
     ronda: string;
     rondaNumero: number;
     orden: number;
@@ -81,6 +127,13 @@ export type Enfrentamiento = {
     // calificación de los jueces sin esperar el tiempo nominal completo. Ver
     // POST /enfrentamientos/:id/finalizar-baile.
     bailesFinalizadosEn: string | null;
+    // Pausa técnica en vivo (ej. falla de sonido): no-nulo mientras está
+    // pausada ahora mismo. Ver POST .../pausar, .../reanudar y
+    // calcularLimites en SecuenciaBatalla.tsx.
+    pausadoEn: string | null;
+    // Suma de todas las pausas ya terminadas de este intento, en ms — se
+    // resta del tiempo transcurrido en calcularLimites.
+    pausaAcumuladaMs: number;
     // Cuántas veces se ha repetido esta pelea por empate (0 = todavía no
     // hubo empate). Ver useSecuenciaBatalla / fase "empate".
     numeroDesempate: number;
@@ -103,7 +156,7 @@ export type Enfrentamiento = {
 };
 
 export type VistaPantalla = "APAGADA" | "BRACKETS" | "RESULTADOS" | "ENFRENTAMIENTOS" | "GANADORES";
-export type PantallaEstado = { id: number; vista: VistaPantalla; categoriaEnfocada: Categoria | null; updatedAt: string };
+export type PantallaEstado = { id: number; vista: VistaPantalla; categoriaEnfocadaId: string | null; updatedAt: string };
 
 // paqueteBaseLabel/academiaCrew/workshopsSeleccionados/agregarOpenStyle solo
 // vienen en las respuestas para staff (verify, historial); la vista pública
@@ -194,24 +247,9 @@ export function getMe() {
     return adminFetch<{ admin: AdminInfo }>("/api/auth/me");
 }
 
-// Interruptor global: si el sistema completo (Preselección, Jueceo,
-// Brackets, Pantalla, Tablero, Control de Accesos) opera sobre los registros
-// del Evento de Prueba (/evento-prueba, sin pago) o sobre los reales pagados.
-// GET es público (lo usan también /pantalla y /pantalla/tablero para avisar
-// "MODO PRUEBA"); PATCH requiere SUPER_ADMIN.
-export function getConfiguracionEvento() {
-    return adminFetch<{ modoPrueba: boolean }>("/api/configuracion-evento");
-}
-
-export function patchConfiguracionEvento(modoPrueba: boolean) {
-    return adminFetch<{ modoPrueba: boolean }>("/api/configuracion-evento", {
-        method: "PATCH",
-        body: JSON.stringify({ modoPrueba }),
-    });
-}
-
-export function listAdmins() {
-    return adminFetch<{ admins: AdminInfo[] }>("/api/admins");
+export function listAdmins(eventoId?: string) {
+    const query = eventoId ? `?eventoId=${eventoId}` : "";
+    return adminFetch<{ admins: AdminInfo[] }>(`/api/admins${query}`);
 }
 
 export function createAdmin(data: {
@@ -220,15 +258,255 @@ export function createAdmin(data: {
     password: string;
     rol: RolAdmin;
     escenarioId?: string | null;
+    eventoId?: string | null;
 }) {
     return adminFetch<{ admin: AdminInfo }>("/api/admins", { method: "POST", body: JSON.stringify(data) });
 }
 
 export function updateAdmin(
     id: string,
-    data: Partial<{ nombre: string; rol: RolAdmin; activo: boolean; password: string; escenarioId: string | null }>,
+    data: Partial<{
+        nombre: string;
+        rol: RolAdmin;
+        activo: boolean;
+        password: string;
+        escenarioId: string | null;
+        eventoId: string | null;
+    }>,
 ) {
     return adminFetch<{ admin: AdminInfo }>(`/api/admins/${id}`, { method: "PATCH", body: JSON.stringify(data) });
+}
+
+// Eventos: CRUD completo solo para SUPER_ADMIN — ver backend/src/routes/eventos.ts.
+export function listEventos() {
+    return adminFetch<{ eventos: Evento[] }>("/api/eventos");
+}
+
+// Público/staff: el evento con estatus ACTIVO ahora mismo (null si no hay
+// ninguno abierto) — ver decisión de producto "un solo evento a la vez".
+export function getEventoActivo() {
+    return adminFetch<{ evento: Evento | null }>("/api/eventos/activo");
+}
+
+export function createEvento(data: { nombre: string; slug: string; fechaInicio: string; fechaFin: string; ubicacion?: string }) {
+    return adminFetch<{ evento: Evento }>("/api/eventos", { method: "POST", body: JSON.stringify(data) });
+}
+
+export function updateEvento(
+    id: string,
+    data: Partial<{
+        nombre: string;
+        fechaInicio: string;
+        fechaFin: string;
+        ubicacion: string | null;
+        estatus: EstatusEvento;
+        precioWorkshopBundle3MXNCentavos: number | null;
+        precioOpenStyleAddonMXNCentavos: number | null;
+        preventaFechaInicio: string | null;
+        preventaFechaFin: string | null;
+        preventaCupoMaximo: number | null;
+        preventaPorcentajeDescuento: number | null;
+        heroTitulo: string | null;
+        heroBullets: string[];
+        heroImagenUrl: string | null;
+    }>,
+) {
+    return adminFetch<{ evento: Evento }>(`/api/eventos/${id}`, { method: "PATCH", body: JSON.stringify(data) });
+}
+
+// Categorías de un evento — catálogo configurable + estado en vivo.
+export function getCategoriasEvento(eventoId: string) {
+    return adminFetch<{ categorias: CategoriaEvento[] }>(`/api/eventos/${eventoId}/categorias`);
+}
+
+export function createCategoriaEvento(
+    eventoId: string,
+    data: {
+        nombre: string;
+        comentario?: string | null;
+        minEdad?: number | null;
+        maxEdad?: number | null;
+        sexoPermitido?: ("MASCULINO" | "FEMENINO")[];
+        tipoParticipacion?: TipoParticipacion;
+        usaPreseleccion?: boolean;
+        esOpenStyle?: boolean;
+        orden?: number;
+    },
+) {
+    return adminFetch<{ categoria: CategoriaEvento }>(`/api/eventos/${eventoId}/categorias`, {
+        method: "POST",
+        body: JSON.stringify(data),
+    });
+}
+
+export function updateCategoriaEvento(
+    eventoId: string,
+    categoriaId: string,
+    data: Partial<{
+        nombre: string;
+        comentario: string | null;
+        minEdad: number | null;
+        maxEdad: number | null;
+        sexoPermitido: ("MASCULINO" | "FEMENINO")[];
+        tipoParticipacion: TipoParticipacion;
+        usaPreseleccion: boolean;
+        esOpenStyle: boolean;
+        orden: number;
+    }>,
+) {
+    return adminFetch<{ categoria: CategoriaEvento }>(`/api/eventos/${eventoId}/categorias/${categoriaId}`, {
+        method: "PATCH",
+        body: JSON.stringify(data),
+    });
+}
+
+// Paquetes (ej. "The Boss Entry") de un evento — reemplaza las tablas fijas
+// de precios en catalog.ts. Ver PaqueteEvento en el backend.
+export type PaqueteEvento = {
+    id: string;
+    eventoId: string;
+    nombre: string;
+    descripcion: string;
+    tipoParticipacion: TipoParticipacion;
+    precioMXNCentavos: number;
+    incluyeWorkshops: boolean;
+    esSoloWorkshops: boolean;
+    elegiblePreventa: boolean;
+    orden: number;
+    activo: boolean;
+};
+
+export function getPaquetesEvento(eventoId: string) {
+    return adminFetch<{ paquetes: PaqueteEvento[] }>(`/api/eventos/${eventoId}/paquetes`);
+}
+
+export function createPaqueteEvento(
+    eventoId: string,
+    data: {
+        nombre: string;
+        descripcion?: string;
+        tipoParticipacion: TipoParticipacion;
+        precioMXNCentavos: number;
+        incluyeWorkshops?: boolean;
+        esSoloWorkshops?: boolean;
+        elegiblePreventa?: boolean;
+        orden?: number;
+    },
+) {
+    return adminFetch<{ paquete: PaqueteEvento }>(`/api/eventos/${eventoId}/paquetes`, {
+        method: "POST",
+        body: JSON.stringify(data),
+    });
+}
+
+export function updatePaqueteEvento(
+    eventoId: string,
+    paqueteId: string,
+    data: Partial<{
+        nombre: string;
+        descripcion: string;
+        tipoParticipacion: TipoParticipacion;
+        precioMXNCentavos: number;
+        incluyeWorkshops: boolean;
+        esSoloWorkshops: boolean;
+        elegiblePreventa: boolean;
+        orden: number;
+        activo: boolean;
+    }>,
+) {
+    return adminFetch<{ paquete: PaqueteEvento }>(`/api/eventos/${eventoId}/paquetes/${paqueteId}`, {
+        method: "PATCH",
+        body: JSON.stringify(data),
+    });
+}
+
+// Workshops (ej. "Powermoves — Bboy Lil G") de un evento, agrupados por tipo
+// ("BREAKING" | "OPEN_STYLE"). Ver WorkshopEvento en el backend.
+export type TipoWorkshop = "BREAKING" | "OPEN_STYLE";
+export type WorkshopEvento = {
+    id: string;
+    eventoId: string;
+    tipo: TipoWorkshop;
+    numero: number;
+    nombre: string;
+    instructor: string;
+    precioIndividualMXNCentavos: number;
+    orden: number;
+};
+
+export function getWorkshopsEvento(eventoId: string) {
+    return adminFetch<{ workshops: WorkshopEvento[] }>(`/api/eventos/${eventoId}/workshops`);
+}
+
+export function createWorkshopEvento(
+    eventoId: string,
+    data: {
+        tipo: TipoWorkshop;
+        numero: number;
+        nombre: string;
+        instructor: string;
+        precioIndividualMXNCentavos: number;
+        orden?: number;
+    },
+) {
+    return adminFetch<{ workshop: WorkshopEvento }>(`/api/eventos/${eventoId}/workshops`, {
+        method: "POST",
+        body: JSON.stringify(data),
+    });
+}
+
+export function updateWorkshopEvento(
+    eventoId: string,
+    workshopId: string,
+    data: Partial<{
+        tipo: TipoWorkshop;
+        numero: number;
+        nombre: string;
+        instructor: string;
+        precioIndividualMXNCentavos: number;
+        orden: number;
+    }>,
+) {
+    return adminFetch<{ workshop: WorkshopEvento }>(`/api/eventos/${eventoId}/workshops/${workshopId}`, {
+        method: "PATCH",
+        body: JSON.stringify(data),
+    });
+}
+
+export function deleteWorkshopEvento(eventoId: string, workshopId: string) {
+    return adminFetch<{ ok: true }>(`/api/eventos/${eventoId}/workshops/${workshopId}`, { method: "DELETE" });
+}
+
+// Público: todo lo que necesita /registro para el evento ABIERTO ahora
+// mismo — categorías, paquetes, workshops. Reemplaza los imports estáticos
+// de catalog.ts (Sub-fase B, "Eventos dinámicos").
+export function getCatalogoEventoActivo() {
+    return adminFetch<{
+        evento: Evento | null;
+        categorias: CategoriaEvento[];
+        paquetes: PaqueteEvento[];
+        workshops: WorkshopEvento[];
+    }>("/api/eventos/activo/catalogo");
+}
+
+// Academias/crews conocidas — lista GLOBAL (no por evento, ver
+// AcademiaConocida en el backend), editable por SUPER_ADMIN; el picklist de
+// "Academia / Crew" en /registro la consume vía getAcademias en lib/api.ts.
+export type AcademiaConocida = { id: string; nombre: string; createdAt: string };
+
+export function getAcademiasAdmin() {
+    return adminFetch<{ academias: AcademiaConocida[] }>("/api/academias");
+}
+
+export function createAcademia(nombre: string) {
+    return adminFetch<{ academia: AcademiaConocida }>("/api/academias", {
+        method: "POST",
+        body: JSON.stringify({ nombre }),
+    });
+}
+
+export function deleteAcademia(id: string) {
+    return adminFetch<{ ok: true }>(`/api/academias/${id}`, { method: "DELETE" });
 }
 
 // Borrado físico de una cuenta. Solo funciona si nunca calificó ni escaneó
@@ -241,11 +519,11 @@ export function deleteAdmin(id: string) {
 // Escenarios físicos (tarimas) donde se corre la Preselección en paralelo.
 // GET lo usan SUPER_ADMIN y STAFF_JUECEO (para poblar selects y sub-paneles);
 // POST/PATCH solo SUPER_ADMIN.
-export function getEscenarios() {
-    return adminFetch<{ escenarios: Escenario[] }>("/api/escenarios");
+export function getEscenarios(eventoId: string) {
+    return adminFetch<{ escenarios: Escenario[] }>(`/api/escenarios?eventoId=${eventoId}`);
 }
 
-export function createEscenario(data: { nombre: string; orden?: number; activo?: boolean }) {
+export function createEscenario(data: { eventoId: string; nombre: string; orden?: number; activo?: boolean }) {
     return adminFetch<{ escenario: Escenario }>("/api/escenarios", { method: "POST", body: JSON.stringify(data) });
 }
 
@@ -257,8 +535,8 @@ export type WorkshopComprador = {
     nombres: string;
     apellidos: string;
     nombreArtistico: string;
-    categoria: Categoria;
-    categoriaLabel: string;
+    categoria: Categoria | null;
+    categoriaLabel: string | null;
     tipo: "COMPETIDOR" | "PUBLICO";
     competidorId: string | null;
     telefono: string;
@@ -276,40 +554,44 @@ export function updateEscenario(id: string, data: Partial<{ nombre: string; orde
     return adminFetch<{ escenario: Escenario }>(`/api/escenarios/${id}`, { method: "PATCH", body: JSON.stringify(data) });
 }
 
-export function getCategoriasEstado() {
-    return adminFetch<{ categorias: CategoriaEstado[] }>("/api/competencia/categorias");
+// eventoId opcional: el panel de admin lo manda explícito (puede estar
+// viendo un evento que no es el ACTIVO, ej. uno en Borrador); las pantallas
+// públicas no mandan nada y se resuelven contra el evento ACTIVO.
+export function getCategoriasEstado(eventoId?: string) {
+    const query = eventoId ? `?eventoId=${eventoId}` : "";
+    return adminFetch<{ categorias: CategoriaEstado[] }>(`/api/competencia/categorias${query}`);
 }
 
-export function patchCategoriaEstado(categoria: Categoria, estatus: EstatusCompetencia) {
-    return adminFetch<{ estado: { categoria: Categoria; estatus: EstatusCompetencia } }>(
-        `/api/competencia/categorias/${categoria}`,
-        { method: "PATCH", body: JSON.stringify({ estatus }) },
-    );
+export function patchCategoriaEstado(categoriaId: string, estatus: EstatusCompetencia) {
+    return adminFetch<{ estado: CategoriaEvento }>(`/api/competencia/categorias/${categoriaId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ estatus }),
+    });
 }
 
 // Solo se puede llamar mientras la categoría sigue en NO_INICIADA — el
 // backend lo rechaza en cuanto arranca Preselección (ver PATCH
-// /categorias/:categoria).
-export function patchCategoriaDosRondas(categoria: Categoria, preseleccionDosRondas: boolean) {
-    return adminFetch<{ estado: { categoria: Categoria; preseleccionDosRondas: boolean } }>(
-        `/api/competencia/categorias/${categoria}`,
-        { method: "PATCH", body: JSON.stringify({ preseleccionDosRondas }) },
-    );
+// /categorias/:categoriaId).
+export function patchCategoriaDosRondas(categoriaId: string, preseleccionDosRondas: boolean) {
+    return adminFetch<{ estado: CategoriaEvento }>(`/api/competencia/categorias/${categoriaId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ preseleccionDosRondas }),
+    });
 }
 
-export function getCompetidoresPorCategoria(categoria: Categoria) {
+export function getCompetidoresPorCategoria(categoriaId: string) {
     return adminFetch<{ competidores: NonNullable<CompetidorResumen>[] }>(
-        `/api/competencia/competidores?categoria=${categoria}`,
+        `/api/competencia/competidores?categoriaId=${categoriaId}`,
     );
 }
 
-export function getEnfrentamientos(categoria?: Categoria) {
-    const query = categoria ? `?categoria=${categoria}` : "";
+export function getEnfrentamientos(categoriaId?: string) {
+    const query = categoriaId ? `?categoriaId=${categoriaId}` : "";
     return adminFetch<{ enfrentamientos: Enfrentamiento[] }>(`/api/competencia/enfrentamientos${query}`);
 }
 
-export function generarBracket(categoria: Categoria) {
-    return adminFetch<{ enfrentamientos: Enfrentamiento[] }>(`/api/competencia/categorias/${categoria}/generar-bracket`, {
+export function generarBracket(categoriaId: string) {
+    return adminFetch<{ enfrentamientos: Enfrentamiento[] }>(`/api/competencia/categorias/${categoriaId}/generar-bracket`, {
         method: "POST",
     });
 }
@@ -338,18 +620,18 @@ export type ParticipantePreseleccion = {
     rondaVigente: 1 | 2;
 };
 
-export function getParticipantesPreseleccion(categoria: Categoria, escenarioId: string) {
+export function getParticipantesPreseleccion(categoriaId: string, escenarioId: string) {
     return adminFetch<{
         participantes: ParticipantePreseleccion[];
         juecesActivos: number;
         // true si la categoría se marcó "dos rondas" antes de arrancar
-        // Preselección (ver EstadoCategoria.preseleccionDosRondas).
+        // Preselección (ver CategoriaEvento.preseleccionDosRondas).
         dosRondas: boolean;
         // En qué ronda está AHORA el juez que pregunta para su escenario (1
         // hasta terminar toda su ronda 1, luego 2) — 1 siempre si dosRondas
         // es false, o si quien pregunta no es JUEZ (admin/staff).
         rondaJuez: 1 | 2;
-    }>(`/api/competencia/preseleccion/participantes?categoria=${categoria}&escenarioId=${escenarioId}`);
+    }>(`/api/competencia/preseleccion/participantes?categoriaId=${categoriaId}&escenarioId=${escenarioId}`);
 }
 
 export type PuntajesPreseleccion = {
@@ -371,11 +653,32 @@ export function calificarPreseleccion(registrationId: string, puntajes: Puntajes
 // pagados entre los escenarios con jueces activos. Reemplaza el uso de
 // patchCategoriaEstado(categoria, "PRESELECCION"), que ahora el backend
 // rechaza explícitamente.
-export function iniciarPreseleccion(categoria: Categoria) {
+export function iniciarPreseleccion(categoriaId: string) {
     return adminFetch<{ estatus: "PRESELECCION"; reparto: { escenarioId: string; escenarioNombre: string; cantidad: number }[] }>(
-        `/api/competencia/categorias/${categoria}/preseleccion/iniciar`,
+        `/api/competencia/categorias/${categoriaId}/preseleccion/iniciar`,
         { method: "POST" },
     );
+}
+
+// Precarga de qué jueces del evento califican esta categoría (Preselección y
+// 1v1) — ver JuezCategoria en schema.prisma. hayAsignacion: false significa
+// que esta categoría no tiene precarga propia y cae al comportamiento por
+// defecto (todos los jueces activos del evento cuentan para ella).
+export type JuezAsignable = { id: string; nombre: string; correo: string; activo: boolean; asignado: boolean };
+
+export function getJuecesCategoria(categoriaId: string) {
+    return adminFetch<{ jueces: JuezAsignable[]; hayAsignacion: boolean }>(
+        `/api/competencia/categorias/${categoriaId}/jueces`,
+    );
+}
+
+// Reemplaza por completo la precarga de esta categoría; mandar [] la borra
+// (vuelve a "todos los jueces activos aplican").
+export function setJuecesCategoria(categoriaId: string, juezIds: string[]) {
+    return adminFetch<{ ok: true }>(`/api/competencia/categorias/${categoriaId}/jueces`, {
+        method: "PUT",
+        body: JSON.stringify({ juezIds }),
+    });
 }
 
 // Ranking completo de Preselección (todos los pagados, calificados o no).
@@ -416,10 +719,10 @@ export type ResultadoPreseleccionItem = {
 // quién se registró) — /pantalla y /pantalla/tablero (el roster en vivo que
 // guía a los jueces) deben seguir llamando esto sin el flag, para que solo
 // aparezca quién de verdad está en el venue.
-export function getResultadosPreseleccion(categoria: Categoria, incluirNoEscaneados = false) {
+export function getResultadosPreseleccion(categoriaId: string, incluirNoEscaneados = false) {
     const query = incluirNoEscaneados ? "?incluirNoEscaneados=1" : "";
     return adminFetch<{ resultados: ResultadoPreseleccionItem[] }>(
-        `/api/competencia/categorias/${categoria}/preseleccion/resultados${query}`,
+        `/api/competencia/categorias/${categoriaId}/preseleccion/resultados${query}`,
     );
 }
 
@@ -427,9 +730,9 @@ export function getResultadosPreseleccion(categoria: Categoria, incluirNoEscanea
 // endpoint público de arriba los oculta mientras falte alguien por
 // calificar, ver Privacidad de calificaciones en filtros). Lo usa el panel
 // de Admin > Competencia para seguir el avance en vivo.
-export function getResultadosPreseleccionStaff(categoria: Categoria) {
+export function getResultadosPreseleccionStaff(categoriaId: string) {
     return adminFetch<{ resultados: ResultadoPreseleccionItem[] }>(
-        `/api/competencia/categorias/${categoria}/preseleccion/resultados-staff`,
+        `/api/competencia/categorias/${categoriaId}/preseleccion/resultados-staff`,
     );
 }
 
@@ -474,9 +777,9 @@ export type GenerarTopBracketResultado =
 // No reusa adminFetch (como verificarAcceso): la respuesta 202 (repechaje) y
 // el 409 (faltantes) traen cuerpos con detalle que necesita el panel de
 // admin, y adminFetch descarta todo salvo `error` en las respuestas no-ok.
-export async function generarTopBracket(categoria: Categoria): Promise<GenerarTopBracketResultado> {
+export async function generarTopBracket(categoriaId: string): Promise<GenerarTopBracketResultado> {
     try {
-        const response = await fetch(`${API_URL}/api/competencia/categorias/${categoria}/generar-top-bracket`, {
+        const response = await fetch(`${API_URL}/api/competencia/categorias/${categoriaId}/generar-top-bracket`, {
             method: "POST",
             credentials: "include",
             headers: { "Content-Type": "application/json" },
@@ -550,7 +853,7 @@ export function calificarEnfrentamiento(id: string, puntajes: PuntajesCalificaci
 }
 
 export function createEnfrentamiento(data: {
-    categoria: Categoria;
+    categoriaId: string;
     ronda: string;
     orden?: number;
     competidorAId?: string;
@@ -595,11 +898,25 @@ export function finalizarBaile(id: string) {
     });
 }
 
+// Solo SUPER_ADMIN: pausa técnica — congela el cronómetro en vivo de
+// /pantalla y de Competencia a la mitad de la batalla (ver pausadoEn).
+export function pausarEnfrentamiento(id: string) {
+    return adminFetch<{ enfrentamiento: Enfrentamiento }>(`/api/competencia/enfrentamientos/${id}/pausar`, {
+        method: "POST",
+    });
+}
+
+export function reanudarEnfrentamiento(id: string) {
+    return adminFetch<{ enfrentamiento: Enfrentamiento }>(`/api/competencia/enfrentamientos/${id}/reanudar`, {
+        method: "POST",
+    });
+}
+
 export function getPantallaEstado() {
     return adminFetch<{ estado: PantallaEstado }>("/api/pantalla");
 }
 
-export function patchPantallaEstado(data: { vista: VistaPantalla; categoriaEnfocada?: Categoria | null }) {
+export function patchPantallaEstado(data: { vista: VistaPantalla; categoriaEnfocadaId?: string | null }) {
     return adminFetch<{ estado: PantallaEstado }>("/api/pantalla", { method: "PATCH", body: JSON.stringify(data) });
 }
 

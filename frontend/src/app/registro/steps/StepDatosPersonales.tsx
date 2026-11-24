@@ -34,12 +34,10 @@ export function StepDatosPersonales() {
     // ya elegidos: las opciones válidas dependen de si es competidor o público.
     const alCambiarTipoParticipacion = (valor: string) => {
         if (valor === "PUBLICO") {
-            setValue("categoria", "PUBLICO_GENERAL", { shouldValidate: true });
             resetField("nombreArtistico");
-        } else {
-            resetField("categoria");
         }
-        resetField("paqueteBase");
+        resetField("categoriaId");
+        resetField("paqueteId");
         resetField("workshopsSeleccionados");
         resetField("workshopsOpenStyleSeleccionados");
         resetField("agregarOpenStyle");

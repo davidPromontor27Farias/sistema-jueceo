@@ -43,15 +43,10 @@ export async function validarFoto(archivo: File): Promise<ValidacionFoto> {
     return { ok: true };
 }
 
-export async function subirFotoACloudinary(archivo: File): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+async function subirArchivoACloudinary(archivo: File): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
     if (!CLOUD_NAME || !UPLOAD_PRESET) {
         console.error("Faltan NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME / NEXT_PUBLIC_CLOUDINARY_UPLOAD_PRESET");
-        return { ok: false, error: "La subida de fotos no está disponible en este momento." };
-    }
-
-    const validacion = await validarFoto(archivo);
-    if (!validacion.ok) {
-        return { ok: false, error: validacion.error };
+        return { ok: false, error: "La subida de imágenes no está disponible en este momento." };
     }
 
     const formData = new FormData();
@@ -67,12 +62,35 @@ export async function subirFotoACloudinary(archivo: File): Promise<{ ok: true; u
 
         if (!response.ok || !data.secure_url) {
             console.error("Error al subir a Cloudinary", data);
-            return { ok: false, error: "No se pudo subir la foto, intenta de nuevo." };
+            return { ok: false, error: "No se pudo subir la imagen, intenta de nuevo." };
         }
 
         return { ok: true, url: data.secure_url as string };
     } catch (error) {
         console.error("Error de red al subir a Cloudinary", error);
-        return { ok: false, error: "No se pudo conectar para subir la foto." };
+        return { ok: false, error: "No se pudo conectar para subir la imagen." };
     }
+}
+
+export async function subirFotoACloudinary(archivo: File): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+    const validacion = await validarFoto(archivo);
+    if (!validacion.ok) {
+        return { ok: false, error: validacion.error };
+    }
+    return subirArchivoACloudinary(archivo);
+}
+
+// Imagen del panel de marca de un evento (admin, ver PanelContenido en
+// admin/eventos). A diferencia de la foto de perfil, no exige mínimo de
+// 800x800px — puede ser un logo o banner con cualquier proporción.
+export async function subirImagenEventoACloudinary(
+    archivo: File,
+): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+    if (!FOTO_TIPOS_PERMITIDOS.includes(archivo.type)) {
+        return { ok: false, error: "El formato debe ser JPG o PNG" };
+    }
+    if (archivo.size > FOTO_TAMANO_MAXIMO_BYTES) {
+        return { ok: false, error: "La imagen debe pesar máximo 5MB" };
+    }
+    return subirArchivoACloudinary(archivo);
 }

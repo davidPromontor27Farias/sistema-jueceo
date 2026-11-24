@@ -2,8 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
-import type { Categoria } from "@/config/catalog";
-import { CATEGORIAS } from "@/config/catalog";
 import type { ResultadoPreseleccionItem } from "@/lib/adminApi";
 import { ChispasFondo, FotoCompetidorVs } from "./SecuenciaBatalla";
 
@@ -63,11 +61,11 @@ export function GridRosterPreseleccion({
 // sin él, una columna por cada escenario que tenga competidores en esta
 // categoría.
 export function TableroPreseleccion({
-    categoria,
+    categoriaNombre,
     resultados,
     escenarioId,
 }: {
-    categoria: Categoria;
+    categoriaNombre: string;
     resultados: ResultadoPreseleccionItem[];
     escenarioId?: string | null;
 }) {
@@ -98,7 +96,7 @@ export function TableroPreseleccion({
 
                 <div className="min-w-0 text-right">
                     <h2 className="truncate font-display text-xl uppercase italic leading-none text-white sm:text-4xl pr-1 sm:pr-2">
-                        {CATEGORIAS[categoria]}
+                        {categoriaNombre}
                     </h2>
                     <p
                         className="mt-1 truncate font-display text-2xl uppercase italic leading-none text-white sm:text-5xl pr-1 sm:pr-3"
@@ -193,12 +191,12 @@ export type EstadoRecapPreseleccion = {
 // categoría que ya pasó a bracket o ya finalizó hacía que el recorrido se
 // repitiera desde cero, por encima de Brackets/Ganadores.
 export function useRecapPreseleccion(
-    categoria: Categoria | null,
+    categoriaId: string | null,
     permitirRecap: boolean,
     resultados: ResultadoPreseleccionItem[],
 ): EstadoRecapPreseleccion {
     const [indice, setIndice] = useState<number | null>(null);
-    const mostradosRef = useRef<Set<Categoria>>(new Set());
+    const mostradosRef = useRef<Set<string>>(new Set());
     const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // `puntajeTotal !== null` confirma que el backend YA reveló puntajes
@@ -210,11 +208,11 @@ export function useRecapPreseleccion(
         resultados.length > 0 && resultados.every((r) => r.completo) && resultados.every((r) => r.puntajeTotal !== null);
 
     useEffect(() => {
-        if (!categoria || !listos || !permitirRecap) return;
-        if (mostradosRef.current.has(categoria)) return;
+        if (!categoriaId || !listos || !permitirRecap) return;
+        if (mostradosRef.current.has(categoriaId)) return;
         setIndice(0);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [categoria, listos, permitirRecap]);
+    }, [categoriaId, listos, permitirRecap]);
 
     // Si el admin genera el Top Bracket mientras el recorrido ya está en
     // curso, lo corta de inmediato en vez de dejarlo terminar — la categoría
@@ -230,7 +228,7 @@ export function useRecapPreseleccion(
         if (timeoutRef.current) clearTimeout(timeoutRef.current);
 
         if (indice >= resultados.length) {
-            if (categoria) mostradosRef.current.add(categoria);
+            if (categoriaId) mostradosRef.current.add(categoriaId);
             setIndice(null);
             return;
         }
@@ -253,10 +251,10 @@ export function useRecapPreseleccion(
 
 export function RecapPreseleccionOverlay({
     estado,
-    categoria,
+    categoriaNombre,
 }: {
     estado: EstadoRecapPreseleccion;
-    categoria: Categoria;
+    categoriaNombre: string;
 }) {
     if (!estado.activo || !estado.participante) return null;
 
@@ -266,7 +264,7 @@ export function RecapPreseleccionOverlay({
     return (
         <main className="fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-boss-black px-8 text-center">
             <p className="absolute inset-x-0 top-10 z-10 font-display text-lg uppercase tracking-widest text-boss-gray">
-                {CATEGORIAS[categoria]} · Resultados de preselección · {estado.posicion}/{estado.total}
+                {categoriaNombre} · Resultados de preselección · {estado.posicion}/{estado.total}
             </p>
 
             <div key={p.id} className="animate-reflector-entrada absolute inset-0">

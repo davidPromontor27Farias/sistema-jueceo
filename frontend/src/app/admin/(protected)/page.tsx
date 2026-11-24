@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useAdminSession } from "../AdminSessionContext";
 import type { RolAdmin } from "@/lib/adminApi";
+import { PageHeader } from "@/components/admin/ui";
 
 const TARJETAS: { href: string; titulo: string; descripcion: string; roles: RolAdmin[] }[] = [
     {
@@ -39,18 +40,19 @@ export default function AdminDashboardPage() {
 
     return (
         <div>
-            <h1 className="font-display text-2xl uppercase tracking-wide text-white">Panel de administración</h1>
-            <p className="mt-1 text-boss-gray">Bienvenido, {admin.nombre}.</p>
+            <PageHeader title="Panel de administración" description={`Bienvenido, ${admin.nombre}.`} />
 
-            <div className="mt-6 grid gap-4 sm:grid-cols-2">
+            <div className="mt-8 grid gap-4 sm:grid-cols-2">
                 {tarjetasVisibles.map((tarjeta) => (
                     <Link
                         key={tarjeta.href}
                         href={tarjeta.href}
-                        className="rounded-lg border border-boss-border bg-boss-panel/60 p-5 transition-colors hover:border-boss-red"
+                        className="group rounded-lg border border-boss-border bg-boss-panel/60 p-5 transition-all duration-150 hover:-translate-y-0.5 hover:border-boss-red hover:bg-boss-panel"
                     >
-                        <h2 className="font-display text-lg uppercase tracking-wide text-white">{tarjeta.titulo}</h2>
-                        <p className="mt-1 text-sm text-boss-gray">{tarjeta.descripcion}</p>
+                        <h2 className="font-display text-lg uppercase tracking-wide text-white transition-colors group-hover:text-boss-red">
+                            {tarjeta.titulo}
+                        </h2>
+                        <p className="mt-1.5 text-sm leading-relaxed text-boss-gray">{tarjeta.descripcion}</p>
                     </Link>
                 ))}
             </div>

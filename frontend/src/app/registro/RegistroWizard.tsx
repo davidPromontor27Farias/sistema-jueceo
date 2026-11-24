@@ -1,20 +1,21 @@
 "use client";
 
 import { z } from "zod";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Image from "next/image";
 import { FormProvider, useForm, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { registrationFormSchema, type RegistrationFormValues } from "@/types/registrationForm";
+import { buildRegistrationFormSchema, type RegistrationFormValues } from "@/types/registrationForm";
 import {
     postRegistration,
-    postRegistrationPrueba,
+    getCatalogoEventoActivo,
     type RegistrationPayload,
     type PreventaEstado,
-    type RegistrationPruebaConfirmacion,
+    type CatalogoEventoActivo,
+    type EventoActivo,
 } from "@/lib/api";
 import { usePreventaEstado } from "@/lib/usePreventaEstado";
-import { PaseConfirmado } from "./exito/PaseConfirmado";
+import { CatalogoEventoProvider } from "./CatalogoEventoContext";
 import { StepDatosPersonales } from "./steps/StepDatosPersonales";
 import { StepCategoria } from "./steps/StepCategoria";
 import { StepContacto } from "./steps/StepContacto";
@@ -34,11 +35,11 @@ const STEPS: { title: string; fields: FieldName[] }[] = [
     {
         title: "Categoría",
         fields: [
-            "categoria",
+            "categoriaId",
             "estado",
             "ciudad",
             "academiaCrew",
-            "paqueteBase",
+            "paqueteId",
             "workshopsSeleccionados",
             "workshopsOpenStyleSeleccionados",
             "agregarOpenStyle",
@@ -49,20 +50,65 @@ const STEPS: { title: string; fields: FieldName[] }[] = [
     { title: "Resumen", fields: [] },
 ];
 
-const PREVENTA_INACTIVA: PreventaEstado = { activa: false, lugaresRestantes: 0 };
+// Antes de montar el formulario se carga el catálogo del evento ABIERTO
+// ahora mismo (categorías/paquetes/workshops/precios) — ver
+// getCatalogoEventoActivo. Sin esto, el formulario seguía mostrando datos
+// de una edición vieja o hardcodeados aunque el admin ya hubiera creado y
+// activado un evento nuevo con precios distintos (Sub-fase B, "Eventos
+// dinámicos").
+export function RegistroWizard() {
+    const [catalogo, setCatalogo] = useState<CatalogoEventoActivo | null>(null);
+    const [errorCatalogo, setErrorCatalogo] = useState<string | null>(null);
 
-// Wizard de registro compartido entre el formulario real (/registro, con
-// Stripe) y el Evento de Prueba (/evento-prueba, sin pago) — mismos campos y
-// pasos en ambos, ver frontend/src/app/registro/page.tsx y
-// frontend/src/app/evento-prueba/page.tsx. `modoPrueba` controla las pocas
-// diferencias: sin preventa, botón/mensajes distintos, y el envío final crea
-// el registro directo en vez de redirigir a Stripe.
-export function RegistroWizard({ modoPrueba }: { modoPrueba: boolean }) {
-    // Reglas de hooks: siempre se llama, aunque en modo prueba se ignore su
-    // resultado (no aplica un descuento real a un registro sin costo).
-    const preventaEstadoReal = usePreventaEstado();
-    const preventaEstado = modoPrueba ? PREVENTA_INACTIVA : preventaEstadoReal;
+    useEffect(() => {
+        getCatalogoEventoActivo().then((resultado) => {
+            if (resultado.ok) {
+                setCatalogo(resultado.data);
+            } else {
+                setErrorCatalogo(resultado.error);
+            }
+        });
+    }, []);
 
+    if (errorCatalogo) {
+        return (
+            <main className="flex min-h-screen items-center justify-center bg-boss-black px-4 text-center">
+                <p className="max-w-md rounded-md border border-red-500/40 bg-red-950/40 p-4 text-sm font-medium text-red-300">
+                    {errorCatalogo}
+                </p>
+            </main>
+        );
+    }
+
+    if (!catalogo) {
+        return (
+            <main className="flex min-h-screen items-center justify-center bg-boss-black px-4">
+                <p className="text-sm text-boss-gray">Cargando...</p>
+            </main>
+        );
+    }
+
+    if (!catalogo.evento) {
+        return (
+            <main className="flex min-h-screen items-center justify-center bg-boss-black px-4 text-center">
+                <p className="max-w-md text-sm text-boss-gray">
+                    No hay ningún evento abierto para registro en este momento. Vuelve a intentarlo más adelante.
+                </p>
+            </main>
+        );
+    }
+
+    return (
+        <CatalogoEventoProvider catalogo={catalogo}>
+            <RegistroWizardForm catalogo={catalogo} />
+        </CatalogoEventoProvider>
+    );
+}
+
+function RegistroWizardForm({ catalogo }: { catalogo: CatalogoEventoActivo }) {
+    const preventaEstado = usePreventaEstado();
+
+    const registrationFormSchema = buildRegistrationFormSchema(catalogo);
     const methods = useForm<z.input<typeof registrationFormSchema>, unknown, RegistrationFormValues>({
         mode: "onChange",
         resolver: zodResolver(registrationFormSchema),
@@ -77,7 +123,6 @@ export function RegistroWizard({ modoPrueba }: { modoPrueba: boolean }) {
     const [currentStep, setCurrentStep] = useState(0);
     const [isLeaving, setIsLeaving] = useState(false);
     const [serverError, setServerError] = useState<string | null>(null);
-    const [confirmacionPrueba, setConfirmacionPrueba] = useState<RegistrationPruebaConfirmacion | null>(null);
 
     const goToStep = (step: number) => {
         setIsLeaving(true);
@@ -110,16 +155,6 @@ export function RegistroWizard({ modoPrueba }: { modoPrueba: boolean }) {
             codigoDescuento: formValues.codigoDescuento?.trim() ? formValues.codigoDescuento.trim() : undefined,
         };
 
-        if (modoPrueba) {
-            const resultado = await postRegistrationPrueba(payload);
-            if (!resultado.ok) {
-                setServerError(resultado.error);
-                return;
-            }
-            setConfirmacionPrueba(resultado.data);
-            return;
-        }
-
         const resultado = await postRegistration(payload);
         if (!resultado.ok) {
             setServerError(resultado.error);
@@ -143,25 +178,15 @@ export function RegistroWizard({ modoPrueba }: { modoPrueba: boolean }) {
 
     const esUltimoPaso = currentStep === STEPS.length - 1;
 
-    // Modo prueba, ya se envió: la misma página muestra el pase de una vez
-    // (sin Stripe de por medio que esperar, no hace falta redirigir).
-    if (confirmacionPrueba) {
-        return (
-            <main className="flex min-h-screen flex-col items-center bg-boss-black px-4 py-12">
-                <PaseConfirmado {...confirmacionPrueba} />
-            </main>
-        );
-    }
-
     return (
         <main className="min-h-screen bg-boss-black lg:flex">
-            {currentStep === 0 && <BrandPanel preventaEstado={preventaEstado} modoPrueba={modoPrueba} />}
+            {currentStep === 0 && <BrandPanel preventaEstado={preventaEstado} evento={catalogo.evento} />}
 
             <div className="px-4 py-12 sm:py-16 lg:flex lg:flex-1 lg:items-center lg:justify-center lg:px-12 lg:py-16">
                 <div className="mx-auto w-full max-w-2xl">
                     {currentStep === 0 && (
                         <div className="mb-8 flex flex-col items-center text-center lg:hidden">
-                            <HeroBody preventaEstado={preventaEstado} modoPrueba={modoPrueba} />
+                            <HeroBody preventaEstado={preventaEstado} evento={catalogo.evento} />
                         </div>
                     )}
 
@@ -206,11 +231,7 @@ export function RegistroWizard({ modoPrueba }: { modoPrueba: boolean }) {
                                                 disabled={isSubmitting}
                                                 className="w-full rounded-md bg-boss-red px-4 py-3.5 font-display text-lg uppercase tracking-wider text-white transition-colors hover:bg-boss-red-dark disabled:cursor-not-allowed disabled:opacity-50"
                                             >
-                                                {isSubmitting
-                                                    ? "Procesando..."
-                                                    : modoPrueba
-                                                      ? "Confirmar registro de prueba"
-                                                      : "Confirmar y Pagar"}
+                                                {isSubmitting ? "Procesando..." : "Confirmar y Pagar"}
                                             </button>
                                         ) : (
                                             <button
@@ -232,49 +253,50 @@ export function RegistroWizard({ modoPrueba }: { modoPrueba: boolean }) {
     );
 }
 
-const RAZONES_PARA_INSCRIBIRTE = [
+// Texto/imagen por defecto cuando el evento no tiene contenido propio
+// configurado desde el admin (tab "Textos", ver PanelContenido en
+// admin/eventos/page.tsx) — Evento.heroTitulo/heroBullets/heroImagenUrl.
+const HERO_TITULO_DEFAULT = "¡Sé parte del evento que revolucionará el Breaking en México!";
+const HERO_BULLETS_DEFAULT = [
     "8 categorías oficiales",
     "Jueceo y resultados digitales.",
     "Workshops con invitados internacionales.",
 ];
+const HERO_IMAGEN_DEFAULT = "/the-boss-logo.png";
 
 // Bloque de marca (logo, mensaje de bienvenida y preventa). Se muestra una sola
 // vez, solo en el primer paso del registro, tanto en el panel lateral de
 // escritorio (BrandPanel) como arriba del formulario en móvil.
-function HeroBody({ preventaEstado, modoPrueba }: { preventaEstado: PreventaEstado | null; modoPrueba: boolean }) {
+function HeroBody({ preventaEstado, evento }: { preventaEstado: PreventaEstado | null; evento: EventoActivo | null }) {
     const preventaActiva = preventaEstado?.activa ?? false;
+    const titulo = evento?.heroTitulo?.trim() || HERO_TITULO_DEFAULT;
+    const bullets = evento?.heroBullets && evento.heroBullets.length > 0 ? evento.heroBullets : HERO_BULLETS_DEFAULT;
+    const imagenUrl = evento?.heroImagenUrl || HERO_IMAGEN_DEFAULT;
+    const esImagenPersonalizada = Boolean(evento?.heroImagenUrl);
 
     return (
         <>
             <Image
-                src="/the-boss-logo.png"
+                src={imagenUrl}
                 alt="THE BOSS — Breaking Battles"
                 width={271}
                 height={180}
                 priority
-                className="mx-auto drop-shadow-[0_0_30px_rgba(226,9,26,0.3)] lg:mx-0"
+                unoptimized={esImagenPersonalizada}
+                className="mx-auto object-contain drop-shadow-[0_0_30px_rgba(226,9,26,0.3)] lg:mx-0"
             />
 
-            {modoPrueba && (
-                <div className="mt-4 rounded-md border border-yellow-500/50 bg-yellow-500/10 px-4 py-3 text-left">
-                    <p className="font-display text-sm uppercase tracking-widest text-yellow-400">Evento de Prueba</p>
-                    <p className="mt-1 text-sm text-boss-gray">
-                        Este registro NO tiene costo — es solo para el ensayo del sistema, no es el evento real.
-                    </p>
-                </div>
-            )}
-
             <h1 className="mt-4 font-display text-2xl uppercase leading-[1.05] tracking-wide text-white sm:text-3xl">
-                ¡Sé parte del evento que <span className="text-boss-red">revolucionará el Breaking en México</span>!
+                {titulo}
             </h1>
 
             <ul className="mt-4 space-y-1.5 text-left">
-                {RAZONES_PARA_INSCRIBIRTE.map((razon) => (
-                    <li key={razon} className="flex items-start gap-2.5 text-foreground">
+                {bullets.map((bullet) => (
+                    <li key={bullet} className="flex items-start gap-2.5 text-foreground">
                         <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-boss-red/20 text-[10px] text-boss-red">
                             ✓
                         </span>
-                        {razon}
+                        {bullet}
                     </li>
                 ))}
             </ul>
@@ -305,14 +327,20 @@ function HeroBody({ preventaEstado, modoPrueba }: { preventaEstado: PreventaEsta
     );
 }
 
-function BrandPanel({ preventaEstado, modoPrueba }: { preventaEstado: PreventaEstado | null; modoPrueba: boolean }) {
+function BrandPanel({
+    preventaEstado,
+    evento,
+}: {
+    preventaEstado: PreventaEstado | null;
+    evento: EventoActivo | null;
+}) {
     return (
         <aside className="relative hidden border-r border-boss-border bg-boss-black lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-[44%] lg:flex-col lg:justify-center lg:overflow-hidden lg:px-10 lg:py-8 xl:px-14">
             <div className="pointer-events-none absolute -left-32 -top-32 h-96 w-96 rounded-full bg-boss-red/20 blur-3xl" />
             <div className="pointer-events-none absolute -bottom-24 -right-16 h-80 w-80 rounded-full bg-boss-green/10 blur-3xl" />
 
             <div className="relative">
-                <HeroBody preventaEstado={preventaEstado} modoPrueba={modoPrueba} />
+                <HeroBody preventaEstado={preventaEstado} evento={evento} />
             </div>
         </aside>
     );

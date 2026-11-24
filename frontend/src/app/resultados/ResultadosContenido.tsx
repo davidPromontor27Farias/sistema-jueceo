@@ -1,20 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CATEGORIAS, type Categoria } from "@/config/catalog";
 import {
+    getCategoriasEstado,
     getEnfrentamientos,
     getResultadosPreseleccion,
+    type CategoriaEstado,
     type Enfrentamiento,
     type ResultadoPreseleccionItem,
 } from "@/lib/adminApi";
 
 const INTERVALO_MS = 15_000;
-
-// Mismo criterio que backend/src/routes/vistaRegistros.ts: quien se
-// registra como espectador (PUBLICO_GENERAL) no compite, no tiene
-// resultados que mostrar acá.
-const CATEGORIAS_COMPETENCIA = (Object.keys(CATEGORIAS) as Categoria[]).filter((c) => c !== "PUBLICO_GENERAL");
 
 function nombreDe(p: { nombreArtistico: string | null; nombres: string; apellidos: string }): string {
     return p.nombreArtistico || `${p.nombres} ${p.apellidos}`;
@@ -42,20 +38,38 @@ function BannerSeccion({ texto }: { texto: string }) {
 }
 
 export default function ResultadosContenido() {
-    const [categoriaActiva, setCategoriaActiva] = useState<Categoria>(CATEGORIAS_COMPETENCIA[0]!);
+    // Mismo criterio que backend/src/routes/vistaRegistros.ts: quien se
+    // registra como espectador (usaPreseleccion: false) no compite, no tiene
+    // resultados que mostrar acá.
+    const [categorias, setCategorias] = useState<CategoriaEstado[]>([]);
+    const [categoriaActivaId, setCategoriaActivaId] = useState<string | null>(null);
     const [resultadosPreseleccion, setResultadosPreseleccion] = useState<ResultadoPreseleccionItem[] | null>(null);
     const [enfrentamientos, setEnfrentamientos] = useState<Enfrentamiento[] | null>(null);
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
         let cancelado = false;
+        getCategoriasEstado().then((resultado) => {
+            if (cancelado || !resultado.ok) return;
+            const competencia = resultado.data.categorias.filter((c) => c.usaPreseleccion);
+            setCategorias(competencia);
+            setCategoriaActivaId((actual) => actual ?? competencia[0]?.id ?? null);
+        });
+        return () => {
+            cancelado = true;
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!categoriaActivaId) return;
+        let cancelado = false;
         setResultadosPreseleccion(null);
         setEnfrentamientos(null);
 
         const poll = async () => {
             const [resPreseleccion, resEnfrentamientos] = await Promise.all([
-                getResultadosPreseleccion(categoriaActiva, true),
-                getEnfrentamientos(categoriaActiva),
+                getResultadosPreseleccion(categoriaActivaId, true),
+                getEnfrentamientos(categoriaActivaId),
             ]);
             if (cancelado) return;
             if (resPreseleccion.ok) {
@@ -75,7 +89,7 @@ export default function ResultadosContenido() {
             cancelado = true;
             clearInterval(id);
         };
-    }, [categoriaActiva]);
+    }, [categoriaActivaId]);
 
     // Quién ya tiene lugar en el bracket (apareció en algún enfrentamiento) —
     // solo tiene sentido una vez que el Top Bracket ya se generó; antes de
@@ -149,19 +163,19 @@ export default function ResultadosContenido() {
     return (
         <div className="mt-6 flex w-full flex-1 flex-col">
             <div className="flex shrink-0 flex-wrap justify-center gap-2">
-                {CATEGORIAS_COMPETENCIA.map((categoria) => (
+                {categorias.map((categoria) => (
                     <button
-                        key={categoria}
+                        key={categoria.id}
                         type="button"
-                        onClick={() => setCategoriaActiva(categoria)}
+                        onClick={() => setCategoriaActivaId(categoria.id)}
                         className={[
                             "rounded-full border px-4 py-1.5 font-display text-xs uppercase tracking-wide transition-colors sm:text-sm",
-                            categoria === categoriaActiva
+                            categoria.id === categoriaActivaId
                                 ? "border-boss-red bg-boss-red text-white shadow-[0_0_16px_rgba(226,9,26,0.6)]"
                                 : "border-boss-border text-boss-gray hover:border-boss-red hover:text-white",
                         ].join(" ")}
                     >
-                        {CATEGORIAS[categoria]}
+                        {categoria.nombre}
                     </button>
                 ))}
             </div>

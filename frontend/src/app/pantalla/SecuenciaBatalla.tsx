@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Image from "next/image";
-import { CATEGORIAS } from "@/config/catalog";
 import type { DesglosePuntaje, Enfrentamiento } from "@/lib/adminApi";
 import { BracketMirror } from "./BracketMirror";
 
@@ -26,6 +25,7 @@ type FaseSecuencia =
     | "turno_a"
     | "turno_b"
     | "esperando_jueces"
+    | "pausado"
     | "empate"
     | "conteo"
     | "resultados"
@@ -242,6 +242,57 @@ export function useSecuenciaBatalla(enfrentamientos: Enfrentamiento[]): EstadoSe
         timeoutRef.current = setTimeout(() => iniciarAnuncioVs(enf, DURACION_ANUNCIO_VS_MS), DURACION_EMPATE_MS);
     };
 
+    // Punto de entrada compartido por la detección inicial (primer mount a
+    // mitad de una batalla) y la reanudación tras una pausa: a partir del
+    // estado crudo del enfrentamiento (sin importar qué fase se estuviera
+    // mostrando antes), decide en qué fase debería estar la secuencia AHORA
+    // y la arranca ahí. Resta pausaAcumuladaMs del transcurrido real — ese
+    // campo ya trae sumada cualquier pausa ya terminada (ver POST
+    // .../reanudar), así que "transcurrido" vuelve a ser el mismo reloj
+    // lógico que usan los límites de calcularLimites, sin el hueco de la
+    // pausa. Limitación conocida: si un juez resuelve un empate mientras la
+    // batalla está pausada, el reinicio de iniciadoEn que hace el backend
+    // puede quedar ligeramente desfasado con pausaAcumuladaMs — en el peor
+    // caso el siguiente anuncio VS dura unos segundos de más, nunca se
+    // rompe la secuencia.
+    const continuarSecuencia = (enf: Enfrentamiento) => {
+        if (enf.estatus === "FINALIZADO" && enf.ganador) {
+            iniciarRevelacion(enf);
+            return;
+        }
+
+        // Misma referencia que calcularLimites (iniciadoEn, no updatedAt):
+        // updatedAt se mueve con CUALQUIER cambio posterior (cortar un
+        // turno, que un juez califique...), no solo con el arranque real de
+        // la batalla. Usarlo acá desincronizaba el cálculo de "en qué punto
+        // vamos" cada vez que esta pantalla (o el panel de admin) se
+        // montaba de nuevo a mitad de una batalla de varias vueltas
+        // (Semifinal/Final) — después del primer corte ya no coincidía con
+        // iniciadoEn, y podía saltarse vueltas enteras o repetir una ya
+        // pasada.
+        const inicio = new Date(enf.iniciadoEn ?? enf.updatedAt).getTime();
+        const transcurrido = Math.max(0, Date.now() - inicio - enf.pausaAcumuladaMs);
+        const { finAnuncio, vueltas } = calcularLimites(enf);
+
+        if (transcurrido < finAnuncio) {
+            iniciarAnuncioVs(enf, finAnuncio - transcurrido);
+            return;
+        }
+        for (let i = 0; i < vueltas.length; i++) {
+            const v = vueltas[i]!;
+            const numeroVuelta = i + 1;
+            if (transcurrido < v.finTurnoA) {
+                iniciarTurno("turno_a", enf, v.finTurnoA - transcurrido, numeroVuelta);
+                return;
+            }
+            if (transcurrido < v.finTurnoB) {
+                iniciarTurno("turno_b", enf, v.finTurnoB - transcurrido, numeroVuelta);
+                return;
+            }
+        }
+        iniciarEsperando(enf);
+    };
+
     // Detecta que arrancó una batalla nueva en la categoría enfocada. El
     // trabajo se difiere con Promise.resolve().then(...) para no llamar
     // setState de forma síncrona dentro del cuerpo del efecto.
@@ -251,36 +302,12 @@ export function useSecuenciaBatalla(enfrentamientos: Enfrentamiento[]): EstadoSe
         if (!enCurso || mostradosRef.current.has(enCurso.id)) return;
 
         Promise.resolve().then(() => {
-            // Misma referencia que calcularLimites (iniciadoEn, no
-            // updatedAt): updatedAt se mueve con CUALQUIER cambio posterior
-            // (cortar un turno, que un juez califique...), no solo con el
-            // arranque real de la batalla. Usarlo acá desincronizaba el
-            // cálculo de "en qué punto vamos" cada vez que esta pantalla (o
-            // el panel de admin) se montaba de nuevo a mitad de una batalla
-            // de varias vueltas (Semifinal/Final) — después del primer corte
-            // ya no coincidía con iniciadoEn, y podía saltarse vueltas
-            // enteras o repetir una ya pasada.
-            const inicio = new Date(enCurso.iniciadoEn ?? enCurso.updatedAt).getTime();
-            const transcurrido = Date.now() - inicio;
-            const { finAnuncio, vueltas } = calcularLimites(enCurso);
-
-            if (transcurrido < finAnuncio) {
-                iniciarAnuncioVs(enCurso, finAnuncio - transcurrido);
+            if (enCurso.pausadoEn) {
+                setActivo(enCurso);
+                setFase("pausado");
                 return;
             }
-            for (let i = 0; i < vueltas.length; i++) {
-                const v = vueltas[i]!;
-                const numeroVuelta = i + 1;
-                if (transcurrido < v.finTurnoA) {
-                    iniciarTurno("turno_a", enCurso, v.finTurnoA - transcurrido, numeroVuelta);
-                    return;
-                }
-                if (transcurrido < v.finTurnoB) {
-                    iniciarTurno("turno_b", enCurso, v.finTurnoB - transcurrido, numeroVuelta);
-                    return;
-                }
-            }
-            iniciarEsperando(enCurso);
+            continuarSecuencia(enCurso);
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [enfrentamientos, fase]);
@@ -364,6 +391,40 @@ export function useSecuenciaBatalla(enfrentamientos: Enfrentamiento[]): EstadoSe
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [enfrentamientos, fase, activo, vuelta]);
+
+    // Detecta que el SUPER_ADMIN pausó la batalla (pausa técnica, ej. falla
+    // de sonido) mientras esta pantalla ya está mostrando alguna fase con
+    // temporizador propio: congela el conteo exactamente donde iba (se deja
+    // de limpiar/reprogramar el timer) y no se vuelve a tocar hasta que se
+    // reanude. A diferencia de "cortar turno"/"finalizar baile", esto aplica
+    // en CUALQUIER fase activa (anuncio, turno de A/B, espera de jueces...),
+    // no solo durante un turno.
+    useEffect(() => {
+        if (fase === "normal" || fase === "pausado" || !activo) return;
+        const actualizado = enfrentamientos.find((e) => e.id === activo.id);
+        if (!actualizado || !actualizado.pausadoEn) return;
+
+        Promise.resolve().then(() => {
+            limpiarTimers();
+            setActivo(actualizado);
+            setFase("pausado");
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [enfrentamientos, fase, activo]);
+
+    // Detecta que se reanudó (pausadoEn volvió a null): recalcula desde cero
+    // con el pausaAcumuladaMs ya actualizado por el backend (POST
+    // .../reanudar ya sumó ahí la duración real de esta pausa), así que
+    // retoma exactamente donde iba antes de pausar, no desde donde quedó el
+    // reloj de pared.
+    useEffect(() => {
+        if (fase !== "pausado" || !activo) return;
+        const actualizado = enfrentamientos.find((e) => e.id === activo.id);
+        if (!actualizado || actualizado.pausadoEn) return;
+
+        Promise.resolve().then(() => continuarSecuencia(actualizado));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [enfrentamientos, fase, activo]);
 
     // Detecta que el SUPER_ADMIN marcó "Finalizar rondas de baile" (ver
     // bailesFinalizadosEn) mientras esta pantalla todavía está mostrando
@@ -589,6 +650,7 @@ export function FotoCompetidorVs({
 function PanelVersus({
 
     enfrentamiento,
+    categoriaNombre,
     centro,
     debajoA,
     debajoB,
@@ -597,6 +659,7 @@ function PanelVersus({
 }: {
 
     enfrentamiento: Enfrentamiento;
+    categoriaNombre: string;
     centro?: ReactNode;
     debajoA?: ReactNode;
     debajoB?: ReactNode;
@@ -625,7 +688,7 @@ function PanelVersus({
                         en el borde de la pantalla (se veía cortado aunque el texto
                         cupiera entero). */}
                     <p className="truncate font-display text-2xl uppercase italic leading-none text-white sm:text-5xl pr-1 sm:pr-2">
-                        {CATEGORIAS[enfrentamiento.categoria]}
+                        {categoriaNombre}
                     </p>
                     <p
                         className="mt-1 truncate font-display text-3xl uppercase italic leading-none text-white sm:text-6xl pr-1 sm:pr-3"
@@ -743,10 +806,12 @@ export function SecuenciaOverlay({
     vuelta,
     totalVueltas,
     todosLosEnfrentamientos,
+    categoriaNombre,
 }: EstadoSecuencia & {
     // Todos los enfrentamientos de la categoría enfocada (no solo el activo),
     // para poder dibujar el bracket completo en la fase "bracket".
     todosLosEnfrentamientos: Enfrentamiento[];
+    categoriaNombre: string;
 }) {
     if (fase === "normal" || !enfrentamiento) return null;
 
@@ -774,6 +839,7 @@ export function SecuenciaOverlay({
         fase === "empate" ||
         fase === "anuncio_vs" ||
         fase === "esperando_jueces" ||
+        fase === "pausado" ||
         fase === "conteo" ||
         fase === "ganador" ||
         (fase === "resultados" && hayPuntajes);
@@ -782,7 +848,7 @@ export function SecuenciaOverlay({
         <main className="fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-boss-black px-8 text-center">
             {!tieneEncabezadoPropio && (
                 <p className="absolute inset-x-0 top-10 z-10 font-display text-lg uppercase tracking-widest text-boss-gray">
-                    {CATEGORIAS[enfrentamiento.categoria]} · {enfrentamiento.ronda}
+                    {categoriaNombre} · {enfrentamiento.ronda}
                     {mostrarVuelta && <span className="text-white"> · Ronda {vuelta} de {totalVueltas}</span>}
                     {enfrentamiento.numeroDesempate > 0 && (
                         <span className="text-yellow-400"> · Ronda de desempate {enfrentamiento.numeroDesempate}</span>
@@ -793,6 +859,7 @@ export function SecuenciaOverlay({
             {fase === "empate" && (
                 <PanelVersus
                     enfrentamiento={enfrentamiento}
+                    categoriaNombre={categoriaNombre}
                     centro={
                         <div className="flex flex-col items-center gap-2">
                             <span className="animate-impacto-fuego font-display text-6xl italic text-yellow-400 [text-shadow:0_4px_0_rgba(0,0,0,0.5),0_0_24px_rgba(250,204,21,0.9)] sm:text-8xl">
@@ -808,7 +875,26 @@ export function SecuenciaOverlay({
                 />
             )}
 
-            {fase === "anuncio_vs" && <PanelVersus enfrentamiento={enfrentamiento} vsDestacado />}
+            {fase === "pausado" && (
+                <PanelVersus
+                    enfrentamiento={enfrentamiento}
+                    categoriaNombre={categoriaNombre}
+                    centro={
+                        <div className="flex flex-col items-center gap-2">
+                            <span className="animate-pulso-suave font-display text-5xl italic text-amber-400 [text-shadow:0_4px_0_rgba(0,0,0,0.5),0_0_24px_rgba(251,191,36,0.7)] sm:text-7xl">
+                                ⏸ PAUSA TÉCNICA
+                            </span>
+                            <span className="font-display text-lg uppercase tracking-widest text-white sm:text-2xl">
+                                En un momento continuamos
+                            </span>
+                        </div>
+                    }
+                />
+            )}
+
+            {fase === "anuncio_vs" && (
+                <PanelVersus enfrentamiento={enfrentamiento} categoriaNombre={categoriaNombre} vsDestacado />
+            )}
 
             {enTurno && (
                 <div
@@ -832,7 +918,7 @@ export function SecuenciaOverlay({
                             {/* pr-*: ver nota en PanelVersus — el itálico sintético
                                 desborda tinta del lado derecho del último carácter. */}
                             <p className="truncate font-display text-2xl uppercase italic leading-none text-white sm:text-5xl pr-1 sm:pr-2">
-                                {CATEGORIAS[enfrentamiento.categoria]}
+                                {categoriaNombre}
                             </p>
                             <p
                                 className="mt-1 truncate font-display text-3xl uppercase italic leading-none text-white sm:text-6xl pr-1 sm:pr-3"
@@ -916,6 +1002,7 @@ export function SecuenciaOverlay({
             {fase === "esperando_jueces" && (
                 <PanelVersus
                     enfrentamiento={enfrentamiento}
+                    categoriaNombre={categoriaNombre}
                     centro={
                         <p className="animate-pulso-suave font-display text-4xl uppercase italic text-white [text-shadow:0_4px_0_rgba(0,0,0,0.5),0_0_24px_rgba(255,255,255,0.6)] sm:text-6xl">
                             Calificando
@@ -927,6 +1014,7 @@ export function SecuenciaOverlay({
             {fase === "conteo" && (
                 <PanelVersus
                     enfrentamiento={enfrentamiento}
+                    categoriaNombre={categoriaNombre}
                     centro={
                         <div className="flex flex-col items-center gap-2">
                             <span className="font-display text-lg uppercase tracking-widest text-white sm:text-2xl">
@@ -947,6 +1035,7 @@ export function SecuenciaOverlay({
             {fase === "resultados" && hayPuntajes && (
                 <PanelVersus
                     enfrentamiento={enfrentamiento}
+                    categoriaNombre={categoriaNombre}
                     centro={
                         <p className="font-display text-3xl uppercase italic text-white [text-shadow:0_4px_0_rgba(0,0,0,0.5),0_0_24px_rgba(255,255,255,0.6)] sm:text-5xl">
                             Resultados
@@ -988,7 +1077,7 @@ export function SecuenciaOverlay({
                         el itálico sintético, ver nota ahí. */}
                     <div className="min-w-0 text-right">
                         <h2 className="truncate font-display text-xl uppercase italic leading-none text-white drop-shadow-md sm:text-4xl pr-1 sm:pr-2">
-                        {CATEGORIAS[enfrentamiento.categoria]}
+                        {categoriaNombre}
                         </h2>
                         <p className="mt-1 truncate font-display text-2xl uppercase italic leading-none text-red-500 drop-shadow-md sm:text-5xl pr-1 sm:pr-3">
                         {enfrentamiento.ronda}
@@ -998,7 +1087,7 @@ export function SecuenciaOverlay({
 
                     {/* ================= CONTENIDO PRINCIPAL ================= */}
                     <main className="relative z-10 grid grid-cols-1 md:grid-cols-12 gap-6 items-center flex-1 py-4">
-                    
+
                     {/* Columna Izquierda: Foto del Competidor */}
                     <div className="md:col-span-5 flex justify-center items-center">
                         <div

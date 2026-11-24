@@ -1,30 +1,13 @@
 import { useFormContext } from "react-hook-form";
 import { useState } from "react";
 import { Field, inputClass } from "../components/Field";
-import {
-    CATEGORIAS,
-    CATEGORIAS_COMENTARIO,
-    ESTADOS_MEXICO,
-    REGLAS_POR_CATEGORIA,
-    ACADEMIAS_CONOCIDAS,
-    PAQUETES_BASE,
-    PAQUETES_BASE_DESCRIPCION,
-    PAQUETES_COMPETIDOR,
-    PAQUETES_PUBLICO,
-    PRECIO_MXN_CENTAVOS_POR_PAQUETE_BASE,
-    PRECIO_MXN_CENTAVOS_WORKSHOP_INDIVIDUAL,
-    PRECIO_MXN_CENTAVOS_WORKSHOP_BUNDLE_3,
-    PRECIO_MXN_CENTAVOS_OPEN_STYLE_ADDON,
-    calcularPrecioTotal,
-    formatearMXN,
-    type Categoria,
-    type PaqueteBase,
-} from "@/config/catalog";
+import { ESTADOS_MEXICO, formatearMXN } from "@/config/catalog";
+import { calcularPrecioTotalCatalogo, type CategoriaCatalogo, type PaqueteCatalogo } from "@/lib/api";
 import { calcularEdadDesde, type RegistrationFormValues } from "@/types/registrationForm";
-
-const PAQUETES_CON_WORKSHOPS_INCLUIDOS: PaqueteBase[] = ["BOSS_EXPERIENCE", "BOSS_VIP"];
+import { useCatalogoEvento } from "../CatalogoEventoContext";
 
 export function StepCategoria() {
+    const catalogo = useCatalogoEvento();
     const {
         register,
         watch,
@@ -35,9 +18,9 @@ export function StepCategoria() {
     const tipoParticipacion = watch("tipoParticipacion");
     const sexo = watch("sexo");
     const fechaNacimiento = watch("fechaNacimiento");
-    const categoria = watch("categoria");
+    const categoriaId = watch("categoriaId");
     const academiaCrew = watch("academiaCrew");
-    const paqueteBase = watch("paqueteBase");
+    const paqueteId = watch("paqueteId");
     const workshopsSeleccionados = watch("workshopsSeleccionados") ?? [];
     const workshopsOpenStyleSeleccionados = watch("workshopsOpenStyleSeleccionados") ?? [];
     const agregarOpenStyle = watch("agregarOpenStyle") ?? false;
@@ -45,39 +28,57 @@ export function StepCategoria() {
     const esPublico = tipoParticipacion === "PUBLICO";
 
     const [otraAcademia, setOtraAcademia] = useState(
-        () => !!academiaCrew && !(ACADEMIAS_CONOCIDAS as readonly string[]).includes(academiaCrew),
+        () => !!academiaCrew && !catalogo.academias.includes(academiaCrew),
     );
 
     const edad = fechaNacimiento ? calcularEdadDesde(new Date(fechaNacimiento)) : NaN;
 
-    const categoriaDisponible = (categoria: Categoria) => {
-        const regla = REGLAS_POR_CATEGORIA[categoria];
+    const categoriaDisponible = (categoria: CategoriaCatalogo) => {
         if (Number.isNaN(edad)) return true;
-        if (regla.minEdad !== null && edad < regla.minEdad) return false;
-        if (regla.maxEdad !== null && edad > regla.maxEdad) return false;
-        if (regla.sexoPermitido !== null && sexo && !regla.sexoPermitido.includes(sexo)) return false;
+        if (categoria.minEdad !== null && edad < categoria.minEdad) return false;
+        if (categoria.maxEdad !== null && edad > categoria.maxEdad) return false;
+        if (categoria.sexoPermitido.length > 0 && sexo && !categoria.sexoPermitido.includes(sexo)) return false;
         return true;
     };
 
-    const categoriasCompetidor = (Object.entries(CATEGORIAS) as [Categoria, string][]).filter(
-        ([value]) => value !== "PUBLICO_GENERAL",
-    );
+    const categoriasDisponibles = catalogo.categorias
+        .filter((c) => c.tipoParticipacion === (esPublico ? "PUBLICO" : "COMPETIDOR"))
+        .sort((a, b) => a.orden - b.orden);
 
-    const paquetesDisponibles = (Object.entries(PAQUETES_BASE) as [PaqueteBase, string][]).filter(([value]) =>
-        (esPublico ? PAQUETES_PUBLICO : PAQUETES_COMPETIDOR).includes(value),
-    );
+    const paquetesDelTipo = catalogo.paquetes
+        .filter((p) => p.tipoParticipacion === (esPublico ? "PUBLICO" : "COMPETIDOR"))
+        .sort((a, b) => a.orden - b.orden);
+    // Los paquetes "solo workshops" no se eligen desde este selector (se ven en
+    // el listado de costos, pero no hay todavía un flujo de compra separado
+    // para ellos) — mismo comportamiento que tenía el catálogo estático.
+    const paquetesSeleccionables = paquetesDelTipo.filter((p) => !p.esSoloWorkshops);
+
+    const categoriaSeleccionada = catalogo.categorias.find((c) => c.id === categoriaId);
+    const paqueteSeleccionado = catalogo.paquetes.find((p) => p.id === paqueteId);
 
     const permiteWorkshopsAdicionales =
-        !esPublico && !!paqueteBase && !PAQUETES_CON_WORKSHOPS_INCLUIDOS.includes(paqueteBase);
-    const mostrarWorkshopsOpenStyle = paqueteBase === "COMPETIDOR";
-    const mostrarPreguntaOpenStyle = !esPublico && !!categoria && categoria !== "OPEN_STYLE_1V1";
+        !esPublico && !!paqueteSeleccionado && !paqueteSeleccionado.incluyeWorkshops && !paqueteSeleccionado.esSoloWorkshops;
+    const mostrarPreguntaOpenStyle = !esPublico && !!categoriaSeleccionada && !categoriaSeleccionada.esOpenStyle;
+
+    const workshopsBreaking = catalogo.workshops.filter((w) => w.tipo === "BREAKING").sort((a, b) => a.numero - b.numero);
+    const workshopsOpenStyle = catalogo.workshops
+        .filter((w) => w.tipo === "OPEN_STYLE")
+        .sort((a, b) => a.numero - b.numero);
 
     // Sin el 20% de preventa: en esta sección solo se refleja el descuento por
-    // volumen de los 3 workshops ($600 en vez de $750). El 20% de "primeros 50"
-    // se muestra únicamente en el Resumen (paso final), sobre el total.
-    const precioTotal = paqueteBase
-        ? calcularPrecioTotal(paqueteBase, workshopsSeleccionados, workshopsOpenStyleSeleccionados, { agregarOpenStyle })
-        : 0;
+    // volumen de los 3 workshops. El 20% de "primeros 50" se muestra únicamente
+    // en el Resumen (paso final), sobre el total.
+    const precioTotal =
+        catalogo.evento && paqueteSeleccionado
+            ? calcularPrecioTotalCatalogo(
+                  catalogo.evento,
+                  paqueteSeleccionado,
+                  catalogo.workshops,
+                  workshopsSeleccionados,
+                  workshopsOpenStyleSeleccionados,
+                  { agregarOpenStyle },
+              )
+            : 0;
 
     const toggleWorkshop = (numero: number) => {
         const actual = workshopsSeleccionados ?? [];
@@ -91,41 +92,35 @@ export function StepCategoria() {
         setValue("workshopsOpenStyleSeleccionados", siguiente, { shouldValidate: true });
     };
 
-    // El listado de "Costos" siempre muestra el precio de lista, sin el 20% de
-    // preventa: ese descuento solo se refleja en el total final (abajo) y al pagar.
-    const precioPaquete = (key: PaqueteBase) => {
-        if (key === "SOLO_WORKSHOPS") return PRECIO_MXN_CENTAVOS_WORKSHOP_INDIVIDUAL;
-        return PRECIO_MXN_CENTAVOS_POR_PAQUETE_BASE[key];
-    };
+    const precioPaquete = (paquete: PaqueteCatalogo) => paquete.precioMXNCentavos;
 
     return (
         <>
-            {!esPublico && (
-                <Field label="Selecciona tu categoría" error={errors.categoria?.message}>
-                    <select
-                        {...register("categoria", {
-                            onChange: (e) => {
-                                if (e.target.value === "OPEN_STYLE_1V1") {
-                                    setValue("agregarOpenStyle", false, { shouldValidate: false });
-                                }
-                            },
-                        })}
-                        className={inputClass}
-                        defaultValue=""
-                    >
-                        <option value="">Selecciona una categoría</option>
-                        {categoriasCompetidor.map(([value, label]) => (
-                            <option key={value} value={value} disabled={!categoriaDisponible(value)}>
-                                {label}
-                                {CATEGORIAS_COMENTARIO[value] ? ` (${CATEGORIAS_COMENTARIO[value]})` : ""}
-                                {!categoriaDisponible(value) ? " (no disponible)" : ""}
-                            </option>
-                        ))}
-                    </select>
-                </Field>
-            )}
+            <Field label="Selecciona tu categoría" error={errors.categoriaId?.message}>
+                <select
+                    {...register("categoriaId", {
+                        onChange: (e) => {
+                            const categoria = catalogo.categorias.find((c) => c.id === e.target.value);
+                            if (categoria?.esOpenStyle) {
+                                setValue("agregarOpenStyle", false, { shouldValidate: false });
+                            }
+                        },
+                    })}
+                    className={inputClass}
+                    defaultValue=""
+                >
+                    <option value="">Selecciona una categoría</option>
+                    {categoriasDisponibles.map((categoria) => (
+                        <option key={categoria.id} value={categoria.id} disabled={!categoriaDisponible(categoria)}>
+                            {categoria.nombre}
+                            {categoria.comentario ? ` (${categoria.comentario})` : ""}
+                            {!categoriaDisponible(categoria) ? " (no disponible)" : ""}
+                        </option>
+                    ))}
+                </select>
+            </Field>
 
-            {mostrarPreguntaOpenStyle && (
+            {mostrarPreguntaOpenStyle && catalogo.evento && (
                 <Field label="¿Quieres competir en Open Style 1 vs 1?">
                     <div className="flex flex-wrap gap-4">
                         <label className="flex items-center gap-2 text-sm text-foreground">
@@ -136,7 +131,7 @@ export function StepCategoria() {
                                 checked={agregarOpenStyle === true}
                                 onChange={() => setValue("agregarOpenStyle", true, { shouldValidate: true })}
                             />
-                            Sí — Agregar {formatearMXN(PRECIO_MXN_CENTAVOS_OPEN_STYLE_ADDON)}
+                            Sí — Agregar {formatearMXN(catalogo.evento.precioOpenStyleAddonMXNCentavos ?? 0)}
                         </label>
                         <label className="flex items-center gap-2 text-sm text-foreground">
                             <input
@@ -186,7 +181,7 @@ export function StepCategoria() {
                         }}
                     >
                         <option value="">Ninguna</option>
-                        {ACADEMIAS_CONOCIDAS.map((a) => (
+                        {catalogo.academias.map((a) => (
                             <option key={a} value={a}>
                                 {a}
                             </option>
@@ -209,95 +204,93 @@ export function StepCategoria() {
                     Costos
                 </h3>
                 <ul className="space-y-3 text-sm text-foreground">
-                    {paquetesDisponibles.map(([key, label]) => (
-                        <li key={key}>
+                    {paquetesDelTipo.map((paquete) => (
+                        <li key={paquete.id}>
                             <div className="flex justify-between gap-3">
-                                <span>{label}</span>
+                                <span>{paquete.nombre}</span>
                                 <span className="text-right">
-                                    <span className="text-boss-green">{formatearMXN(precioPaquete(key))}</span>
+                                    <span className="text-boss-green">{formatearMXN(precioPaquete(paquete))}</span>
                                 </span>
                             </div>
-                            <p className="mt-1 text-sm text-boss-gray">{PAQUETES_BASE_DESCRIPCION[key]}</p>
+                            <p className="mt-1 text-sm text-boss-gray">{paquete.descripcion}</p>
                         </li>
                     ))}
-                    {!esPublico && (
-                        <li className="text-sm text-boss-gray">
-                            Workshop individual {formatearMXN(PRECIO_MXN_CENTAVOS_WORKSHOP_INDIVIDUAL)}, o los 3 por{" "}
-                            {formatearMXN(PRECIO_MXN_CENTAVOS_WORKSHOP_BUNDLE_3)}.
-                        </li>
-                    )}
-                    {!esPublico && (
+                    {!esPublico && workshopsBreaking.length > 0 && (
                         <li className="space-y-1.5 text-sm text-boss-gray">
                             <p className="font-semibold text-foreground">Breaking</p>
-                            <p>Workshop 1 - Fundamentos y Progresiones de Power - Bboy Alvin</p>
-                            <p>Workshop 2 - Powermoves - Bboy Lil G</p>
-                            <p>Workshop 3 - Transiciones y Combos - Bboy Victor</p>
-                            <p className="pt-1.5 font-semibold text-foreground">Open Style</p>
-                            <p>Workshop 1 – Hip Hop Groove – Jeremmy Morales</p>
-                            <p>Workshop 2 – Locking mastering – Alexis Vega</p>
-                            <p>Workshop 3 – Identidad en el baile – Dela MP</p>
-                            <p>
-                                Los workshops serán el sábado 31 de Octubre a partir de las 9:00am. Duración
-                                aproximada 1.5 cada workshop.
-                            </p>
+                            {workshopsBreaking.map((w) => (
+                                <p key={w.id}>
+                                    Workshop {w.numero} — {w.nombre} — {w.instructor} (
+                                    {formatearMXN(w.precioIndividualMXNCentavos)})
+                                </p>
+                            ))}
+                            {workshopsOpenStyle.length > 0 && (
+                                <>
+                                    <p className="pt-1.5 font-semibold text-foreground">Open Style</p>
+                                    {workshopsOpenStyle.map((w) => (
+                                        <p key={w.id}>
+                                            Workshop {w.numero} — {w.nombre} — {w.instructor} (
+                                            {formatearMXN(w.precioIndividualMXNCentavos)})
+                                        </p>
+                                    ))}
+                                </>
+                            )}
                         </li>
                     )}
                 </ul>
             </div>
 
-            <Field label="Paquete" error={errors.paqueteBase?.message}>
-                <select {...register("paqueteBase")} className={inputClass} defaultValue="">
+            <Field label="Paquete" error={errors.paqueteId?.message}>
+                <select {...register("paqueteId")} className={inputClass} defaultValue="">
                     <option value="">
                         Selecciona un paquete
                     </option>
-                    {paquetesDisponibles
-                        .filter(([value]) => value !== "SOLO_WORKSHOPS")
-                        .map(([value, label]) => (
-                            <option key={value} value={value}>
-                                {label}
-                            </option>
-                        ))}
+                    {paquetesSeleccionables.map((paquete) => (
+                        <option key={paquete.id} value={paquete.id}>
+                            {paquete.nombre}
+                        </option>
+                    ))}
                 </select>
-                {paqueteBase && <p className="mt-1.5 text-xs text-boss-gray">{PAQUETES_BASE_DESCRIPCION[paqueteBase]}</p>}
+                {paqueteSeleccionado && <p className="mt-1.5 text-xs text-boss-gray">{paqueteSeleccionado.descripcion}</p>}
             </Field>
 
-            {permiteWorkshopsAdicionales && (
+            {permiteWorkshopsAdicionales && workshopsBreaking.length > 0 && (
                 <Field label="Workshops Breaking (opcional, 1 a 3)">
                     <div className="flex flex-wrap gap-4">
-                        {[1, 2, 3].map((numero) => (
-                            <label key={numero} className="flex items-center gap-2 text-sm text-foreground">
+                        {workshopsBreaking.map((w) => (
+                            <label key={w.id} className="flex items-center gap-2 text-sm text-foreground">
                                 <input
                                     type="checkbox"
                                     className="h-4 w-4 accent-boss-red"
-                                    checked={workshopsSeleccionados.includes(numero)}
-                                    onChange={() => toggleWorkshop(numero)}
+                                    checked={workshopsSeleccionados.includes(w.numero)}
+                                    onChange={() => toggleWorkshop(w.numero)}
                                 />
-                                Workshop {numero}
+                                Workshop {w.numero}
                             </label>
                         ))}
                     </div>
                 </Field>
             )}
 
-            {mostrarWorkshopsOpenStyle && (
+            {permiteWorkshopsAdicionales && workshopsOpenStyle.length > 0 && (
                 <Field label="Workshops Open Style (opcional, 1 a 3)">
                     <div className="flex flex-wrap gap-4">
-                        {[1, 2, 3].map((numero) => (
-                            <label key={numero} className="flex items-center gap-2 text-sm text-foreground">
+                        {workshopsOpenStyle.map((w) => (
+                            <label key={w.id} className="flex items-center gap-2 text-sm text-foreground">
                                 <input
                                     type="checkbox"
                                     className="h-4 w-4 accent-boss-red"
-                                    checked={workshopsOpenStyleSeleccionados.includes(numero)}
-                                    onChange={() => toggleWorkshopOpenStyle(numero)}
+                                    checked={workshopsOpenStyleSeleccionados.includes(w.numero)}
+                                    onChange={() => toggleWorkshopOpenStyle(w.numero)}
                                 />
-                                Workshop {numero}
+                                Workshop {w.numero}
                             </label>
                         ))}
                     </div>
                 </Field>
             )}
 
-            {paqueteBase && (
+            {paqueteSeleccionado && (
                 <div className="flex items-center justify-between rounded-md border border-boss-red/40 bg-boss-red/10 px-4 py-3">
                     <span className="text-sm font-semibold uppercase tracking-wide text-white">Costo total</span>
                     <span className="font-display text-lg text-boss-red">{formatearMXN(precioTotal)}</span>

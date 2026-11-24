@@ -1,13 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AdminSessionProvider, useAdminSession } from "../AdminSessionContext";
-import { getConfiguracionEvento, patchConfiguracionEvento, type RolAdmin } from "@/lib/adminApi";
+import type { RolAdmin } from "@/lib/adminApi";
+import { Button } from "@/components/admin/ui";
 
 const NAV_ITEMS: { href: string; label: string; abrev: string; roles: RolAdmin[] }[] = [
     { href: "/admin", label: "Panel", abrev: "PN", roles: ["SUPER_ADMIN", "STAFF_ACCESO", "STAFF_JUECEO", "JUEZ"] },
+    { href: "/admin/eventos", label: "Eventos", abrev: "EV", roles: ["SUPER_ADMIN"] },
     { href: "/admin/usuarios", label: "Usuarios", abrev: "US", roles: ["SUPER_ADMIN"] },
     { href: "/admin/escenarios", label: "Escenarios", abrev: "ES", roles: ["SUPER_ADMIN"] },
     { href: "/admin/pantallas", label: "Pantallas", abrev: "PT", roles: ["SUPER_ADMIN"] },
@@ -36,33 +38,6 @@ function AdminChrome({ children }: { children: React.ReactNode }) {
     const { admin, cargando, cerrarSesion } = useAdminSession();
     const pathname = usePathname();
     const [colapsado, setColapsado] = useState(false);
-    const [modoPrueba, setModoPrueba] = useState(false);
-    const [cambiandoModo, setCambiandoModo] = useState(false);
-
-    // Franja visible para todo el staff cuando el Evento de Prueba está
-    // activo (interruptor solo para SUPER_ADMIN, ver más abajo) — así nadie
-    // olvida a mitad del ensayo que Preselección/Jueceo/Brackets/Accesos
-    // están operando sobre registros de prueba, no los reales.
-    useEffect(() => {
-        let cancelado = false;
-        const poll = async () => {
-            const resultado = await getConfiguracionEvento();
-            if (!cancelado && resultado.ok) setModoPrueba(resultado.data.modoPrueba);
-        };
-        poll();
-        const id = setInterval(poll, 10000);
-        return () => {
-            cancelado = true;
-            clearInterval(id);
-        };
-    }, []);
-
-    const alternarModoPrueba = async () => {
-        setCambiandoModo(true);
-        const resultado = await patchConfiguracionEvento(!modoPrueba);
-        setCambiandoModo(false);
-        if (resultado.ok) setModoPrueba(resultado.data.modoPrueba);
-    };
 
     if (cargando || !admin) {
         return (
@@ -76,12 +51,6 @@ function AdminChrome({ children }: { children: React.ReactNode }) {
 
     return (
         <div className="flex h-screen flex-col overflow-hidden bg-boss-black">
-            {modoPrueba && (
-                <div className="flex shrink-0 items-center justify-center bg-yellow-500 px-4 py-2 text-center text-xs font-bold uppercase tracking-widest text-boss-black sm:text-sm">
-                    ⚠ Modo Evento de Prueba activo — el sistema está usando registros de prueba, no los reales
-                </div>
-            )}
-
             <div className="flex min-h-0 flex-1 overflow-hidden">
             <aside
                 className={[
@@ -121,9 +90,11 @@ function AdminChrome({ children }: { children: React.ReactNode }) {
                                 href={item.href}
                                 title={item.label}
                                 className={[
-                                    "flex items-center rounded-md px-3 py-2 text-sm font-semibold uppercase tracking-wide transition-colors",
+                                    "relative flex items-center rounded-md px-3 py-2.5 text-sm font-semibold uppercase tracking-wide transition-colors duration-150",
                                     colapsado ? "justify-center" : "",
-                                    activo ? "bg-boss-red text-white" : "text-boss-gray hover:bg-boss-black hover:text-white",
+                                    activo
+                                        ? "bg-boss-red text-white shadow-[0_0_0_1px_rgba(226,9,26,0.3)]"
+                                        : "text-boss-gray hover:bg-white/[0.04] hover:text-white",
                                 ].join(" ")}
                             >
                                 {colapsado ? item.abrev : item.label}
@@ -133,40 +104,20 @@ function AdminChrome({ children }: { children: React.ReactNode }) {
                 </nav>
 
                 <div className="shrink-0 border-t border-boss-border p-3">
-                    {admin.rol === "SUPER_ADMIN" && (
-                        <button
-                            type="button"
-                            onClick={alternarModoPrueba}
-                            disabled={cambiandoModo}
-                            title={modoPrueba ? "Desactivar Evento de Prueba" : "Activar Evento de Prueba"}
-                            className={[
-                                "mb-2 w-full rounded-md border py-2 text-xs font-semibold uppercase tracking-wide transition-colors disabled:cursor-not-allowed disabled:opacity-60",
-                                colapsado ? "px-0" : "px-3",
-                                modoPrueba
-                                    ? "border-yellow-500/60 bg-yellow-500/10 text-yellow-400 hover:bg-yellow-500/20"
-                                    : "border-boss-border text-boss-gray hover:border-yellow-500/60 hover:text-yellow-400",
-                            ].join(" ")}
-                        >
-                            {colapsado ? "🧪" : cambiandoModo ? "..." : modoPrueba ? "Prueba: ON" : "Prueba: OFF"}
-                        </button>
-                    )}
                     {!colapsado && (
-                        <div className="mb-2 truncate text-sm">
+                        <div className="mb-3 truncate text-sm">
                             <p className="truncate font-medium text-white">{admin.nombre}</p>
                             <p className="text-xs uppercase tracking-widest text-boss-gray">{ROL_LABEL[admin.rol]}</p>
                         </div>
                     )}
-                    <button
-                        type="button"
+                    <Button
+                        variant="secondary"
                         onClick={cerrarSesion}
                         title="Salir"
-                        className={[
-                            "w-full rounded-md border border-boss-border py-2 text-xs font-semibold uppercase tracking-wide text-white transition-colors hover:border-boss-red hover:text-boss-red",
-                            colapsado ? "px-0" : "px-3",
-                        ].join(" ")}
+                        className={colapsado ? "w-full px-0" : "w-full"}
                     >
                         {colapsado ? "⏻" : "Salir"}
-                    </button>
+                    </Button>
                 </div>
             </aside>
 
