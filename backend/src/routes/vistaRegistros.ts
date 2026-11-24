@@ -2,16 +2,9 @@ import { Router } from "express";
 import { prisma } from "../lib/prisma";
 import { vistaRegistrosLimiter } from "../lib/rateLimit";
 import { nombreRonda } from "../lib/brackets";
-import { modoPruebaActivo } from "../lib/modoEvento";
-import { CATEGORIAS_LABEL, type Categoria } from "../config/catalog";
+import { resolverEventoActivo } from "../lib/modoEvento";
 
 export const vistaRegistrosRouter = Router();
-
-// Todas las categorías de competencia (se excluye PUBLICO_GENERAL: quien se
-// registra como espectador no entra a ningún bracket).
-const CATEGORIAS_COMPETENCIA: Categoria[] = Object.keys(CATEGORIAS_LABEL).filter(
-    (categoria) => categoria !== "PUBLICO_GENERAL",
-) as Categoria[];
 
 // El bracket se muestra siempre con la forma completa desde Dieciseisavos de
 // Final (32 lugares), sin importar cuántos haya inscritos todavía — los
@@ -32,7 +25,7 @@ type CompetidorVista = {
 
 type EnfrentamientoVista = {
     id: string;
-    categoria: Categoria;
+    categoriaId: string;
     ronda: string;
     rondaNumero: number;
     orden: number;
@@ -49,13 +42,13 @@ type EnfrentamientoVista = {
 // orden — no se vuelve a barajar en cada consulta (si fuera al azar cada
 // vez, la gente ya inscrita cambiaría de lugar solo con recargar la
 // página).
-function construirBracketFijo(categoria: Categoria, competidores: CompetidorVista[]): EnfrentamientoVista[] {
+function construirBracketFijo(categoriaId: string, competidores: CompetidorVista[]): EnfrentamientoVista[] {
     const enfrentamientos: EnfrentamientoVista[] = [];
 
     for (let orden = 0; orden < PARTIDOS_POR_RONDA[0]!; orden++) {
         enfrentamientos.push({
-            id: `${categoria}-1-${orden}`,
-            categoria,
+            id: `${categoriaId}-1-${orden}`,
+            categoriaId,
             ronda: nombreRonda(1, TOTAL_RONDAS),
             rondaNumero: 1,
             orden,
@@ -73,8 +66,8 @@ function construirBracketFijo(categoria: Categoria, competidores: CompetidorVist
         const cantidad = PARTIDOS_POR_RONDA[ronda - 1]!;
         for (let orden = 0; orden < cantidad; orden++) {
             enfrentamientos.push({
-                id: `${categoria}-${ronda}-${orden}`,
-                categoria,
+                id: `${categoriaId}-${ronda}-${orden}`,
+                categoriaId,
                 ronda: nombreRonda(ronda, TOTAL_RONDAS),
                 rondaNumero: ronda,
                 orden,
@@ -106,16 +99,29 @@ vistaRegistrosRouter.get("/", vistaRegistrosLimiter, async (req, res) => {
         return res.status(403).json({ error: "No autorizado" });
     }
 
+    const eventoActivo = await resolverEventoActivo();
+    if (!eventoActivo) {
+        return res.json({ categorias: [], generadoEn: new Date().toISOString() });
+    }
+
+    // Solo categorías de COMPETIDOR (quien se registra como espectador no
+    // entra a ningún bracket) — igual que antes, pero resuelto contra el
+    // catálogo real del evento en vez de un enum fijo.
+    const categoriasEvento = await prisma.categoriaEvento.findMany({
+        where: { eventoId: eventoActivo.id, tipoParticipacion: "COMPETIDOR" },
+        orderBy: { orden: "asc" },
+    });
+
     const registros = await prisma.registration.findMany({
         where: {
+            eventoId: eventoActivo.id,
             estatusPago: "PAGADO",
-            categoria: { in: CATEGORIAS_COMPETENCIA },
-            esPrueba: await modoPruebaActivo(),
+            categoriaId: { in: categoriasEvento.map((c) => c.id) },
         },
         select: {
             id: true,
             competidorId: true,
-            categoria: true,
+            categoriaId: true,
             nombreArtistico: true,
             nombres: true,
             apellidos: true,
@@ -125,9 +131,9 @@ vistaRegistrosRouter.get("/", vistaRegistrosLimiter, async (req, res) => {
         orderBy: { createdAt: "asc" },
     });
 
-    const categorias = CATEGORIAS_COMPETENCIA.map((categoria) => {
+    const categorias = categoriasEvento.map((categoriaEvento) => {
         const competidores: CompetidorVista[] = registros
-            .filter((r) => r.categoria === categoria)
+            .filter((r) => r.categoriaId === categoriaEvento.id)
             .map((r) => ({
                 id: r.id,
                 competidorId: r.competidorId,
@@ -139,10 +145,10 @@ vistaRegistrosRouter.get("/", vistaRegistrosLimiter, async (req, res) => {
             .slice(0, TAMANO_BRACKET);
 
         return {
-            categoria,
-            label: CATEGORIAS_LABEL[categoria],
+            categoriaId: categoriaEvento.id,
+            label: categoriaEvento.nombre,
             totalInscritos: competidores.length,
-            enfrentamientos: construirBracketFijo(categoria, competidores),
+            enfrentamientos: construirBracketFijo(categoriaEvento.id, competidores),
         };
     });
 

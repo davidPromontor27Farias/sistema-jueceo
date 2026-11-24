@@ -2,9 +2,9 @@ import { Router } from "express";
 import { prisma } from "../lib/prisma";
 import { accessVerifyLimiter } from "../lib/rateLimit";
 import { requireRole } from "../middleware/requireAuth";
-import { modoPruebaActivo } from "../lib/modoEvento";
+import { resolverEventoActivo } from "../lib/modoEvento";
 import { CATEGORIAS_LABEL, ESTADO_ACCESO_LABEL, PAQUETES_BASE_LABEL } from "../config/catalog";
-import type { EstadoAcceso, Registration, TipoEventoAcceso } from "../generated/prisma/client";
+import type { EstadoAcceso, Prisma, TipoEventoAcceso } from "../generated/prisma/client";
 
 export const accessRouter = Router();
 
@@ -19,19 +19,21 @@ const CAMPOS_STAFF = {
     nombreArtistico: true,
     tipoBoleto: true,
     categoria: true,
+    categoriaEvento: { select: { nombre: true } },
     competidorId: true,
     fotoUrl: true,
     estatusPago: true,
     qrEscaneadoEn: true,
     estadoAcceso: true,
     paqueteBase: true,
+    paqueteEvento: { select: { nombre: true } },
     academiaCrew: true,
     workshopsSeleccionados: true,
     workshopsOpenStyleSeleccionados: true,
     agregarOpenStyle: true,
-};
+} as const;
 
-type RegistroStaff = Pick<Registration, keyof typeof CAMPOS_STAFF>;
+type RegistroStaff = Prisma.RegistrationGetPayload<{ select: typeof CAMPOS_STAFF }>;
 
 function aItemStaff(registro: RegistroStaff) {
     return {
@@ -40,7 +42,7 @@ function aItemStaff(registro: RegistroStaff) {
         apellidos: registro.apellidos,
         nombreArtistico: registro.nombreArtistico,
         tipoBoleto: registro.tipoBoleto,
-        categoriaLabel: CATEGORIAS_LABEL[registro.categoria],
+        categoriaLabel: registro.categoriaEvento?.nombre ?? (registro.categoria ? CATEGORIAS_LABEL[registro.categoria] : null),
         competidorId: registro.competidorId,
         fotoUrl: registro.fotoUrl,
         qrEscaneadoEn: registro.qrEscaneadoEn,
@@ -49,7 +51,8 @@ function aItemStaff(registro: RegistroStaff) {
         // El enum de Prisma conserva PRUEBA_PAGO (deprecado, ver schema.prisma)
         // por registros de prueba viejos; no tiene label en el catálogo actual.
         paqueteBaseLabel:
-            (PAQUETES_BASE_LABEL as Record<string, string>)[registro.paqueteBase] ?? registro.paqueteBase,
+            registro.paqueteEvento?.nombre ??
+            (registro.paqueteBase ? ((PAQUETES_BASE_LABEL as Record<string, string>)[registro.paqueteBase] ?? registro.paqueteBase) : null),
         academiaCrew: registro.academiaCrew,
         workshopsSeleccionados: registro.workshopsSeleccionados,
         workshopsOpenStyleSeleccionados: registro.workshopsOpenStyleSeleccionados,
@@ -85,17 +88,18 @@ accessRouter.post("/verify", accessVerifyLimiter, requireRole("STAFF_ACCESO", "S
         return res.status(400).json({ error: "Falta qrToken" });
     }
 
+    const eventoActivo = await resolverEventoActivo();
     const registration = await prisma.registration.findUnique({
         where: { qrToken },
-        select: { ...CAMPOS_STAFF, esPrueba: true },
+        select: { ...CAMPOS_STAFF, eventoId: true },
     });
 
     if (!registration || registration.estatusPago !== "PAGADO") {
         return res.status(404).json({ ok: false, motivo: "QR_INVALIDO" });
     }
-    // No se puede escanear un pase real durante un ensayo, ni uno de prueba
-    // el día real — se trata como QR inválido, igual que si no existiera.
-    if (registration.esPrueba !== (await modoPruebaActivo())) {
+    // Un QR de una edición distinta (ej. ya finalizada) no pasa como válido —
+    // se trata como QR inválido, igual que si no existiera.
+    if (!eventoActivo || registration.eventoId !== eventoActivo.id) {
         return res.status(404).json({ ok: false, motivo: "QR_INVALIDO" });
     }
 
@@ -173,14 +177,15 @@ accessRouter.post("/bloquear", requireRole("STAFF_ACCESO", "SUPER_ADMIN"), async
         return res.status(400).json({ error: "Falta qrToken" });
     }
 
+    const eventoActivo = await resolverEventoActivo();
     const registration = await prisma.registration.findUnique({
         where: { qrToken },
-        select: { ...CAMPOS_STAFF, esPrueba: true },
+        select: { ...CAMPOS_STAFF, eventoId: true },
     });
     if (!registration) {
         return res.status(404).json({ error: "QR no encontrado" });
     }
-    if (registration.esPrueba !== (await modoPruebaActivo())) {
+    if (!eventoActivo || registration.eventoId !== eventoActivo.id) {
         return res.status(404).json({ error: "QR no encontrado" });
     }
 
@@ -238,8 +243,16 @@ accessRouter.post("/bloquear", requireRole("STAFF_ACCESO", "SUPER_ADMIN"), async
 // estén escaneando en la entrada. Solo staff: trae el detalle completo del
 // paquete/academia para que el admin vea quién va entrando sin escanear él mismo.
 accessRouter.get("/historial", requireRole("STAFF_ACCESO", "SUPER_ADMIN"), async (_req, res) => {
+    const eventoActivo = await resolverEventoActivo();
+    if (!eventoActivo) {
+        return res.json({ historial: [] });
+    }
+
     const registros = await prisma.registration.findMany({
-        where: { estadoAcceso: { not: "NO_USADO" }, esPrueba: await modoPruebaActivo() },
+        where: {
+            eventoId: eventoActivo.id,
+            estadoAcceso: { not: "NO_USADO" },
+        },
         select: CAMPOS_STAFF,
         orderBy: { updatedAt: "desc" },
         take: 50,

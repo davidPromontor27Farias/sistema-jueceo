@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "../lib/prisma";
 import { requireRole } from "../middleware/requireAuth";
 import { sinIndefinidos } from "../lib/utils";
-import { modoPruebaActivo } from "../lib/modoEvento";
+import { resolverEventoActivo } from "../lib/modoEvento";
 import { miDesgloseLimiter } from "../lib/rateLimit";
 import {
     emparejarAleatorio,
@@ -14,11 +14,7 @@ import {
     totalRondasParaParticipantes,
     type EmparejamientoSlot,
 } from "../lib/brackets";
-import { CATEGORIAS_LABEL, type Categoria } from "../config/catalog";
 import type { EstadoAcceso } from "../generated/prisma/client";
-
-const TODAS_LAS_CATEGORIAS = Object.keys(CATEGORIAS_LABEL) as Categoria[];
-const CATEGORIAS_ENUM = TODAS_LAS_CATEGORIAS as [Categoria, ...Categoria[]];
 
 // Haber pagado no basta para entrar a Preselección/bracket: también hay que
 // haberse presentado y que el staff escaneara el QR en la entrada (ver
@@ -55,7 +51,7 @@ const patchCategoriaSchema = z
     });
 
 const crearEnfrentamientoSchema = z.object({
-    categoria: z.enum(CATEGORIAS_ENUM),
+    categoriaId: z.string().uuid(),
     ronda: z.string().trim().min(1),
     orden: z.number().int().default(0),
     competidorAId: z.string().uuid().optional(),
@@ -100,20 +96,54 @@ const COMPETIDOR_SELECT = {
     select: { id: true, nombreArtistico: true, nombres: true, apellidos: true, competidorId: true, fotoUrl: true },
 };
 
-// Cuántos jueces activos hay asignados a un escenario dado — reemplaza, para
-// todo lo relacionado con Preselección, el conteo global que sigue usando la
-// fase 1v1 (ahí todos los jueces confluyen en el escenario principal, sin
-// cambios). Ver Preselección Paralela Multiescenario.
-async function juecesActivosEnEscenario(escenarioId: string): Promise<number> {
-    return prisma.adminUser.count({ where: { rol: "JUEZ", activo: true, escenarioId } });
+// Ids de los JUEZ que aplican para una categoría: si hay asignación explícita
+// (JuezCategoria, ver schema.prisma) se usa esa lista, filtrada a quienes
+// sigan activos — así el admin puede "apagar" a un juez (activo:false) sin
+// tener que tocar la precarga por categoría. Si la categoría NO tiene NINGUNA
+// fila de asignación, cae al comportamiento de siempre: todos los jueces
+// activos del evento cuentan para todo — un evento con un solo panel de
+// jueces para todas las categorías no tiene que configurar nada de esto.
+// eventoIdRespaldo cubre enfrentamientos viejos sin categoriaId (pre
+// "Eventos dinámicos", ver nota en Enfrentamiento.categoria/categoriaId).
+async function juecesAplicablesCategoria(categoriaId: string | null, eventoIdRespaldo?: string | null): Promise<string[]> {
+    if (categoriaId) {
+        const asignaciones = await prisma.juezCategoria.findMany({ where: { categoriaId }, select: { juezId: true } });
+        if (asignaciones.length > 0) {
+            const activos = await prisma.adminUser.findMany({
+                where: { id: { in: asignaciones.map((a) => a.juezId) }, activo: true },
+                select: { id: true },
+            });
+            return activos.map((j) => j.id);
+        }
+    }
+
+    const categoria = categoriaId
+        ? await prisma.categoriaEvento.findUnique({ where: { id: categoriaId }, select: { eventoId: true } })
+        : null;
+    const eventoId = categoria?.eventoId ?? eventoIdRespaldo ?? null;
+    const todos = await prisma.adminUser.findMany({
+        where: { ...(eventoId ? { eventoId } : {}), rol: "JUEZ", activo: true },
+        select: { id: true },
+    });
+    return todos.map((j) => j.id);
 }
 
-async function categoriaUsaDosRondas(categoria: Categoria): Promise<boolean> {
-    const estado = await prisma.estadoCategoria.findUnique({
-        where: { categoria },
+// Cuántos jueces activos (y aplicables a esta categoría) hay asignados a un
+// escenario dado — intersección escenario (tarima física) × categoría
+// (precarga de jueces/JuezCategoria). Ver Preselección Paralela
+// Multiescenario.
+async function juecesActivosEnEscenario(escenarioId: string, categoriaId: string): Promise<number> {
+    const aplicables = await juecesAplicablesCategoria(categoriaId);
+    if (aplicables.length === 0) return 0;
+    return prisma.adminUser.count({ where: { rol: "JUEZ", activo: true, escenarioId, id: { in: aplicables } } });
+}
+
+async function categoriaUsaDosRondas(categoriaId: string): Promise<boolean> {
+    const categoriaEvento = await prisma.categoriaEvento.findUnique({
+        where: { id: categoriaId },
         select: { preseleccionDosRondas: true },
     });
-    return estado?.preseleccionDosRondas ?? false;
+    return categoriaEvento?.preseleccionDosRondas ?? false;
 }
 
 // Cuántas presentaciones por juez hace falta para considerar completo a un
@@ -135,16 +165,15 @@ function rondasEsperadasPreseleccion(dosRondas: boolean, numeroDesempate: number
 // confía en lo que mande el cliente).
 async function rondaVigentePreseleccionJuez(
     juezId: string,
-    categoria: Categoria,
+    categoriaId: string,
     escenarioId: string,
 ): Promise<1 | 2> {
     const elegibles = await prisma.registration.findMany({
         where: {
-            categoria,
+            categoriaId,
             preseleccionEscenarioId: escenarioId,
             preseleccionNumeroDesempate: 0,
             estatusPago: "PAGADO",
-            esPrueba: await modoPruebaActivo(),
             estadoAcceso: { in: ESTADOS_ACCESO_ELEGIBLES },
         },
         select: { id: true },
@@ -163,7 +192,8 @@ async function rondaVigentePreseleccionJuez(
 }
 
 interface FilaRondaNueva {
-    categoria: Categoria;
+    categoriaId: string;
+    eventoId: string;
     ronda: string;
     rondaNumero: number;
     orden: number;
@@ -195,7 +225,8 @@ function rondasBailePorNombre(nombreDeRonda: string): number {
 // rival, así que no hay nada que invertir. El orden de la lista de slots ES
 // el orden de posición en el árbol (campo `orden`).
 function filasParaRonda(
-    categoria: Categoria,
+    categoriaId: string,
+    eventoId: string,
     rondaNumero: number,
     nombreDeRonda: string,
     participantes: string[],
@@ -209,7 +240,8 @@ function filasParaRonda(
         const competidorAId = hayRival ? slot.competidorB! : slot.competidorA;
         const competidorBId = hayRival ? slot.competidorA : null;
         return {
-            categoria,
+            categoriaId,
+            eventoId,
             ronda: nombreDeRonda,
             rondaNumero,
             orden,
@@ -236,7 +268,7 @@ interface PuntajeAcumulado {
 // siempre al peor entre los que siguen vivos, no al que le tocó por posición
 // fija del árbol.
 async function puntajesAcumuladosBatalla(
-    categoria: Categoria,
+    categoriaId: string,
     competidorIds: string[],
 ): Promise<Map<string, PuntajeAcumulado>> {
     const registros = await prisma.registration.findMany({
@@ -260,7 +292,7 @@ async function puntajesAcumuladosBatalla(
 
     const enfrentamientosJugados = await prisma.enfrentamiento.findMany({
         where: {
-            categoria,
+            categoriaId,
             estatus: "FINALIZADO",
             OR: [{ competidorAId: { in: competidorIds } }, { competidorBId: { in: competidorIds } }],
         },
@@ -306,9 +338,9 @@ async function puntajesAcumuladosBatalla(
 // Si todos los enfrentamientos de (categoria, rondaNumero) ya tienen ganador,
 // arma la siguiente ronda con los ganadores, o marca la categoría FINALIZADA
 // si ya solo queda un campeón. No hace nada si la ronda sigue incompleta.
-async function intentarAvanzarRonda(categoria: Categoria, rondaNumero: number): Promise<void> {
+async function intentarAvanzarRonda(categoriaId: string, rondaNumero: number): Promise<void> {
     const enfrentamientos = await prisma.enfrentamiento.findMany({
-        where: { categoria, rondaNumero },
+        where: { categoriaId, rondaNumero },
         orderBy: { orden: "asc" },
     });
     if (enfrentamientos.length === 0) return;
@@ -318,20 +350,19 @@ async function intentarAvanzarRonda(categoria: Categoria, rondaNumero: number): 
 
     const ganadores = enfrentamientos.map((e) => e.ganadorId).filter((id): id is string => !!id);
 
-    const estado = await prisma.estadoCategoria.findUnique({ where: { categoria } });
-    const totalRondas = estado?.totalRondas ?? rondaNumero;
+    const categoriaEvento = await prisma.categoriaEvento.findUniqueOrThrow({ where: { id: categoriaId } });
+    const totalRondas = categoriaEvento.totalRondas ?? rondaNumero;
 
     if (ganadores.length <= 1) {
-        await prisma.estadoCategoria.upsert({
-            where: { categoria },
-            create: { categoria, estatus: "FINALIZADA", totalRondas },
-            update: { estatus: "FINALIZADA" },
+        await prisma.categoriaEvento.update({
+            where: { id: categoriaId },
+            data: { estatus: "FINALIZADA" },
         });
         return;
     }
 
     const siguienteNumero = rondaNumero + 1;
-    const yaExiste = await prisma.enfrentamiento.count({ where: { categoria, rondaNumero: siguienteNumero } });
+    const yaExiste = await prisma.enfrentamiento.count({ where: { categoriaId, rondaNumero: siguienteNumero } });
     if (yaExiste > 0) return;
 
     // Reordenamiento dinámico por puntaje acumulado: antes de armar la
@@ -342,7 +373,7 @@ async function intentarAvanzarRonda(categoria: Categoria, rondaNumero: number): 
     // la ronda 1. Empate exacto en puntaje total: desempata Originalidad
     // acumulada y, si también empatan ahí, el orden de presentación/registro
     // (mismo respaldo que usa calcularRankingPreseleccion).
-    const puntajes = await puntajesAcumuladosBatalla(categoria, ganadores);
+    const puntajes = await puntajesAcumuladosBatalla(categoriaId, ganadores);
     const ganadoresOrdenados = [...ganadores].sort((a, b) => {
         const pa = puntajes.get(a)!;
         const pb = puntajes.get(b)!;
@@ -354,7 +385,8 @@ async function intentarAvanzarRonda(categoria: Categoria, rondaNumero: number): 
     });
 
     const filas = filasParaRonda(
-        categoria,
+        categoriaId,
+        categoriaEvento.eventoId,
         siguienteNumero,
         nombreRonda(siguienteNumero, totalRondas),
         ganadoresOrdenados,
@@ -383,7 +415,7 @@ async function intentarResolverEnfrentamiento(enfrentamientoId: string): Promise
         throw new Error("Enfrentamiento inválido para resolver por calificaciones");
     }
 
-    const juecesActivos = await prisma.adminUser.count({ where: { rol: "JUEZ", activo: true } });
+    const juecesActivos = (await juecesAplicablesCategoria(enfrentamiento.categoriaId, enfrentamiento.eventoId)).length;
     const calificaciones = await prisma.calificacionJuez.findMany({
         where: { enfrentamientoId, numeroDesempate: enfrentamiento.numeroDesempate },
     });
@@ -408,6 +440,8 @@ async function intentarResolverEnfrentamiento(enfrentamientoId: string): Promise
                 turnoACortadoEn: null,
                 turnoBCortadoEn: null,
                 bailesFinalizadosEn: null,
+                pausadoEn: null,
+                pausaAcumuladaMs: 0,
                 // Reinicia la referencia de tiempo para este nuevo intento —
                 // calcularLimites en el frontend arranca de nuevo desde acá
                 // (anuncio VS, presentaciones, vueltas), no desde la pelea
@@ -423,7 +457,7 @@ async function intentarResolverEnfrentamiento(enfrentamientoId: string): Promise
         where: { id: enfrentamientoId },
         data: { ganadorId, estatus: "FINALIZADO" },
     });
-    await intentarAvanzarRonda(enfrentamiento.categoria, enfrentamiento.rondaNumero);
+    await intentarAvanzarRonda(enfrentamiento.categoriaId!, enfrentamiento.rondaNumero);
 
     return { completo: true, empatado: false, ganadorId };
 }
@@ -454,12 +488,12 @@ export async function reintentarResolucionesPendientes(): Promise<void> {
 // se dispara al calificar). Se llama junto con reintentarResolucionesPendientes
 // cada vez que cambia el estatus `activo` de un JUEZ (ver PATCH /admins/:id).
 export async function reintentarRepechajesPendientes(): Promise<void> {
-    const categorias = await prisma.estadoCategoria.findMany({
+    const categorias = await prisma.categoriaEvento.findMany({
         where: { estatus: "REPECHAJE_DESEMPATE" },
-        select: { categoria: true },
+        select: { id: true },
     });
-    for (const { categoria } of categorias) {
-        await intentarResolverRepechaje(categoria);
+    for (const { id } of categorias) {
+        await intentarResolverRepechaje(id);
     }
 }
 
@@ -564,27 +598,43 @@ async function conPuntajes<T extends { id: string; numeroDesempate: number }>(
 
 export const competenciaRouter = Router();
 
-// Público: la pantalla del evento lee esto sin autenticarse.
-competenciaRouter.get("/categorias", async (_req, res) => {
-    const estados = await prisma.estadoCategoria.findMany();
-    const porCategoria = new Map(estados.map((e) => [e.categoria, e]));
+// Público: la pantalla del evento lee esto sin autenticarse. El panel de
+// admin manda ?eventoId= explícito (puede estar viendo un evento que no es
+// el ACTIVO, ej. uno en Borrador todavía en configuración); las pantallas
+// públicas no mandan nada y se resuelven contra el evento ACTIVO.
+competenciaRouter.get("/categorias", async (req, res) => {
+    const eventoIdQuery = typeof req.query.eventoId === "string" ? req.query.eventoId : undefined;
+    const eventoId = eventoIdQuery ?? (await resolverEventoActivo())?.id;
+    if (!eventoId) {
+        return res.json({ categorias: [] });
+    }
 
-    const categorias = TODAS_LAS_CATEGORIAS.map((categoria) => ({
-        categoria,
-        label: CATEGORIAS_LABEL[categoria],
-        estatus: porCategoria.get(categoria)?.estatus ?? "NO_INICIADA",
-        preseleccionDosRondas: porCategoria.get(categoria)?.preseleccionDosRondas ?? false,
-    }));
+    const categorias = await prisma.categoriaEvento.findMany({
+        where: { eventoId },
+        orderBy: { orden: "asc" },
+    });
 
-    return res.json({ categorias });
+    return res.json({
+        categorias: categorias.map((c) => ({
+            id: c.id,
+            nombre: c.nombre,
+            estatus: c.estatus,
+            preseleccionDosRondas: c.preseleccionDosRondas,
+            usaPreseleccion: c.usaPreseleccion,
+        })),
+    });
 });
 
 competenciaRouter.patch(
-    "/categorias/:categoria",
+    "/categorias/:categoriaId",
     requireRole("SUPER_ADMIN", "STAFF_JUECEO"),
     async (req, res) => {
-        const categoria = req.params.categoria as Categoria;
-        if (!TODAS_LAS_CATEGORIAS.includes(categoria)) {
+        const categoriaId = req.params.categoriaId;
+        if (typeof categoriaId !== "string") {
+            return res.status(400).json({ error: "Falta categoriaId" });
+        }
+        const categoriaEvento = await prisma.categoriaEvento.findUnique({ where: { id: categoriaId } });
+        if (!categoriaEvento) {
             return res.status(404).json({ error: "Categoría desconocida" });
         }
 
@@ -598,7 +648,7 @@ competenciaRouter.patch(
         // esta PATCH genérica (que no sabría con qué escenarios armar la cola).
         if (parsed.data.estatus === "PRESELECCION") {
             return res.status(400).json({
-                error: "Usa POST /categorias/:categoria/preseleccion/iniciar para arrancar la preselección.",
+                error: "Usa POST /categorias/:categoriaId/preseleccion/iniciar para arrancar la preselección.",
             });
         }
 
@@ -611,7 +661,7 @@ competenciaRouter.patch(
         // enfrentamientos primero (mismo requisito que ya exigen
         // generar-bracket / generar-top-bracket).
         if (parsed.data.estatus === "NO_INICIADA") {
-            const existentes = await prisma.enfrentamiento.count({ where: { categoria } });
+            const existentes = await prisma.enfrentamiento.count({ where: { categoriaId } });
             if (existentes > 0) {
                 return res.status(409).json({
                     error: "Ya existen enfrentamientos para esta categoría. Bórralos antes de regresarla a este estatus.",
@@ -619,25 +669,15 @@ competenciaRouter.patch(
             }
         }
 
-        if (parsed.data.preseleccionDosRondas !== undefined) {
-            const estadoActual = await prisma.estadoCategoria.findUnique({ where: { categoria } });
-            if ((estadoActual?.estatus ?? "NO_INICIADA") !== "NO_INICIADA") {
-                return res.status(400).json({
-                    error: "Esta categoría ya arrancó — 'dos rondas' solo se puede fijar antes de iniciar Preselección.",
-                });
-            }
+        if (parsed.data.preseleccionDosRondas !== undefined && categoriaEvento.estatus !== "NO_INICIADA") {
+            return res.status(400).json({
+                error: "Esta categoría ya arrancó — 'dos rondas' solo se puede fijar antes de iniciar Preselección.",
+            });
         }
 
-        const estado = await prisma.estadoCategoria.upsert({
-            where: { categoria },
-            create: {
-                categoria,
-                estatus: parsed.data.estatus ?? "NO_INICIADA",
-                ...(parsed.data.preseleccionDosRondas !== undefined
-                    ? { preseleccionDosRondas: parsed.data.preseleccionDosRondas }
-                    : {}),
-            },
-            update: {
+        const estado = await prisma.categoriaEvento.update({
+            where: { id: categoriaId },
+            data: {
                 ...(parsed.data.estatus !== undefined ? { estatus: parsed.data.estatus } : {}),
                 ...(parsed.data.preseleccionDosRondas !== undefined
                     ? { preseleccionDosRondas: parsed.data.preseleccionDosRondas }
@@ -657,54 +697,67 @@ competenciaRouter.patch(
 // hay alguna calificación de preselección registrada (evita reordenar a
 // alguien a medio calificar).
 competenciaRouter.post(
-    "/categorias/:categoria/preseleccion/iniciar",
+    "/categorias/:categoriaId/preseleccion/iniciar",
     requireRole("SUPER_ADMIN", "STAFF_JUECEO"),
     async (req, res) => {
-        const categoria = req.params.categoria as Categoria;
-        if (!TODAS_LAS_CATEGORIAS.includes(categoria)) {
+        const categoriaId = req.params.categoriaId;
+        if (typeof categoriaId !== "string") {
+            return res.status(400).json({ error: "Falta categoriaId" });
+        }
+        const categoriaEvento = await prisma.categoriaEvento.findUnique({ where: { id: categoriaId } });
+        if (!categoriaEvento) {
             return res.status(404).json({ error: "Categoría desconocida" });
         }
-        if (categoria === "PUBLICO_GENERAL") {
-            return res.status(400).json({ error: "Público general no compite, no aplica preselección" });
+        if (!categoriaEvento.usaPreseleccion) {
+            return res.status(400).json({ error: "Esta categoría no compite, no aplica preselección" });
         }
 
-        const estadoActual = await prisma.estadoCategoria.findUnique({ where: { categoria } });
-        if (estadoActual && estadoActual.estatus !== "NO_INICIADA") {
+        if (categoriaEvento.estatus !== "NO_INICIADA") {
             return res.status(409).json({
                 error: "Esta categoría ya no está en 'No iniciada'. Regrésala a ese estatus antes de reiniciar la preselección.",
             });
         }
-        const existentes = await prisma.enfrentamiento.count({ where: { categoria } });
+        const existentes = await prisma.enfrentamiento.count({ where: { categoriaId } });
         if (existentes > 0) {
             return res.status(409).json({ error: "Ya existen enfrentamientos para esta categoría." });
         }
-        const yaCalificado = await prisma.puntuacionPreseleccion.count({ where: { registration: { categoria } } });
+        const yaCalificado = await prisma.puntuacionPreseleccion.count({ where: { registration: { categoriaId } } });
         if (yaCalificado > 0) {
             return res.status(409).json({
                 error: "Ya hay calificaciones de preselección registradas para esta categoría; no se puede rehacer el reparto.",
             });
         }
 
+        // Solo cuentan los jueces aplicables a ESTA categoría (ver
+        // juecesAplicablesCategoria) — si hay una precarga configurada en
+        // /admin/competencia, los demás jueces del evento (asignados a otras
+        // categorías) ya no bloquean ni se toman en cuenta aquí.
+        const aplicables = await juecesAplicablesCategoria(categoriaId);
+        if (aplicables.length === 0) {
+            return res.status(400).json({ error: "No hay ningún juez activo asignado a esta categoría." });
+        }
+
         const escenariosActivos = await prisma.escenario.findMany({
-            where: { activo: true, jueces: { some: { rol: "JUEZ", activo: true } } },
+            where: { eventoId: categoriaEvento.eventoId, activo: true, jueces: { some: { id: { in: aplicables } } } },
             orderBy: { orden: "asc" },
         });
         if (escenariosActivos.length === 0) {
             return res.status(400).json({ error: "No hay escenarios activos con al menos un juez activo asignado." });
         }
 
-        const juecesSinEscenario = await prisma.adminUser.count({ where: { rol: "JUEZ", activo: true, escenarioId: null } });
+        const juecesSinEscenario = await prisma.adminUser.count({
+            where: { id: { in: aplicables }, escenarioId: null },
+        });
         if (juecesSinEscenario > 0) {
             return res.status(400).json({
-                error: `Hay ${juecesSinEscenario} juez(es) activo(s) sin escenario asignado. Asígnales un escenario antes de iniciar la preselección.`,
+                error: `Hay ${juecesSinEscenario} juez(es) activo(s) (de los asignados a esta categoría) sin escenario asignado. Asígnales un escenario antes de iniciar la preselección.`,
             });
         }
 
         const competidores = await prisma.registration.findMany({
             where: {
-                categoria,
+                categoriaId,
                 estatusPago: "PAGADO",
-                esPrueba: await modoPruebaActivo(),
                 estadoAcceso: { in: ESTADOS_ACCESO_ELEGIBLES },
             },
             select: { id: true },
@@ -731,10 +784,9 @@ competenciaRouter.post(
                         data: { preseleccionEscenarioId: esc.id, preseleccionNumeroDesempate: 0 },
                     }),
                 ),
-            prisma.estadoCategoria.upsert({
-                where: { categoria },
-                create: { categoria, estatus: "PRESELECCION" },
-                update: { estatus: "PRESELECCION" },
+            prisma.categoriaEvento.update({
+                where: { id: categoriaId },
+                data: { estatus: "PRESELECCION" },
             }),
         ]);
 
@@ -748,19 +800,82 @@ competenciaRouter.post(
     },
 );
 
+// Jueces del evento con quiénes de ellos están precargados para calificar
+// esta categoría en particular — ver JuezCategoria en schema.prisma y
+// juecesAplicablesCategoria arriba. "hayAsignacion" le dice al admin si esta
+// categoría ya tiene una precarga propia o si sigue cayendo al
+// comportamiento por defecto (todos los jueces activos del evento).
+competenciaRouter.get(
+    "/categorias/:categoriaId/jueces",
+    requireRole("SUPER_ADMIN", "STAFF_JUECEO"),
+    async (req, res) => {
+        const categoriaId = req.params.categoriaId;
+        if (typeof categoriaId !== "string") {
+            return res.status(400).json({ error: "Falta categoriaId" });
+        }
+        const categoriaEvento = await prisma.categoriaEvento.findUnique({ where: { id: categoriaId } });
+        if (!categoriaEvento) {
+            return res.status(404).json({ error: "Categoría desconocida" });
+        }
+
+        const [jueces, asignaciones] = await Promise.all([
+            prisma.adminUser.findMany({
+                where: { eventoId: categoriaEvento.eventoId, rol: "JUEZ" },
+                select: { id: true, nombre: true, correo: true, activo: true },
+                orderBy: { nombre: "asc" },
+            }),
+            prisma.juezCategoria.findMany({ where: { categoriaId }, select: { juezId: true } }),
+        ]);
+        const asignadosSet = new Set(asignaciones.map((a) => a.juezId));
+
+        return res.json({
+            jueces: jueces.map((j) => ({ ...j, asignado: asignadosSet.has(j.id) })),
+            hayAsignacion: asignaciones.length > 0,
+        });
+    },
+);
+
+// Reemplaza por completo la precarga de jueces de una categoría. Mandar un
+// arreglo vacío borra la precarga (vuelve al comportamiento por defecto:
+// todos los jueces activos del evento aplican), no bloquea nada.
+competenciaRouter.put("/categorias/:categoriaId/jueces", requireRole("SUPER_ADMIN"), async (req, res) => {
+    const categoriaId = req.params.categoriaId;
+    if (typeof categoriaId !== "string") {
+        return res.status(400).json({ error: "Falta categoriaId" });
+    }
+    const categoriaEvento = await prisma.categoriaEvento.findUnique({ where: { id: categoriaId } });
+    if (!categoriaEvento) {
+        return res.status(404).json({ error: "Categoría desconocida" });
+    }
+
+    const parsed = z.object({ juezIds: z.array(z.string()) }).safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ errors: parsed.error.flatten() });
+    }
+
+    await prisma.$transaction([
+        prisma.juezCategoria.deleteMany({ where: { categoriaId } }),
+        prisma.juezCategoria.createMany({
+            data: parsed.data.juezIds.map((juezId) => ({ categoriaId, juezId })),
+            skipDuplicates: true,
+        }),
+    ]);
+
+    return res.json({ ok: true });
+});
+
 // Solo staff: roster de competidores con pago confirmado de una categoría,
 // para elegir a quién enfrentar al capturar un Enfrentamiento.
 competenciaRouter.get("/competidores", requireRole("SUPER_ADMIN", "STAFF_JUECEO"), async (req, res) => {
-    const rawCategoria = req.query.categoria;
-    if (typeof rawCategoria !== "string" || !TODAS_LAS_CATEGORIAS.includes(rawCategoria as Categoria)) {
-        return res.status(400).json({ error: "Falta o es inválida la categoría" });
+    const categoriaId = req.query.categoriaId;
+    if (typeof categoriaId !== "string") {
+        return res.status(400).json({ error: "Falta categoriaId" });
     }
 
     const competidores = await prisma.registration.findMany({
         where: {
-            categoria: rawCategoria as Categoria,
+            categoriaId,
             estatusPago: "PAGADO",
-            esPrueba: await modoPruebaActivo(),
             estadoAcceso: { in: ESTADOS_ACCESO_ELEGIBLES },
         },
         select: { id: true, nombreArtistico: true, nombres: true, apellidos: true, competidorId: true },
@@ -778,24 +893,34 @@ competenciaRouter.get(
     "/preseleccion/participantes",
     requireRole("JUEZ", "SUPER_ADMIN", "STAFF_JUECEO"),
     async (req, res) => {
-        const rawCategoria = req.query.categoria;
-        if (typeof rawCategoria !== "string" || !TODAS_LAS_CATEGORIAS.includes(rawCategoria as Categoria)) {
-            return res.status(400).json({ error: "Falta o es inválida la categoría" });
+        const categoriaId = req.query.categoriaId;
+        if (typeof categoriaId !== "string") {
+            return res.status(400).json({ error: "Falta categoriaId" });
         }
-        const categoria = rawCategoria as Categoria;
         const escenarioId = req.query.escenarioId;
         if (typeof escenarioId !== "string") {
             return res.status(400).json({ error: "Falta escenarioId" });
         }
 
-        const dosRondas = await categoriaUsaDosRondas(categoria);
+        // Un juez que no está en la precarga de esta categoría no debe ver su
+        // lista de participantes aunque comparta escenario con quien sí la
+        // califica — lista vacía en silencio (no 403: esto se sondea cada
+        // pocos segundos desde /admin/jueceo, un error ahí se vería como un
+        // banner de error parpadeando sin motivo aparente para el juez).
+        if (req.admin!.rol === "JUEZ") {
+            const aplicables = await juecesAplicablesCategoria(categoriaId);
+            if (!aplicables.includes(req.admin!.id)) {
+                return res.json({ participantes: [], dosRondas: false, rondaJuez: 1 });
+            }
+        }
+
+        const dosRondas = await categoriaUsaDosRondas(categoriaId);
 
         const participantes = await prisma.registration.findMany({
             where: {
-                categoria,
+                categoriaId,
                 preseleccionEscenarioId: escenarioId,
                 estatusPago: "PAGADO",
-                esPrueba: await modoPruebaActivo(),
                 estadoAcceso: { in: ESTADOS_ACCESO_ELEGIBLES },
             },
             select: {
@@ -815,7 +940,7 @@ competenciaRouter.get(
         // real (admin/staff no califican, no tienen "ronda vigente" propia).
         const rondaJuez =
             req.admin!.rol === "JUEZ" && dosRondas
-                ? await rondaVigentePreseleccionJuez(req.admin!.id, categoria, escenarioId)
+                ? await rondaVigentePreseleccionJuez(req.admin!.id, categoriaId, escenarioId)
                 : 1;
 
         const [conteos, juecesActivos, misPuntuaciones] = await Promise.all([
@@ -825,7 +950,7 @@ competenciaRouter.get(
                 _count: { id: true },
                 _sum: { tecnica: true, ejecucion: true, vocabulario: true, musicalidad: true, originalidad: true },
             }),
-            juecesActivosEnEscenario(escenarioId),
+            juecesActivosEnEscenario(escenarioId, categoriaId),
             req.admin!.rol === "JUEZ"
                 ? prisma.puntuacionPreseleccion.findMany({
                       where: { juezId: req.admin!.id, registrationId: { in: ids } },
@@ -900,13 +1025,6 @@ competenciaRouter.post("/preseleccion/:registrationId/calificar", requireRole("J
     if (!ESTADOS_ACCESO_ELEGIBLES.includes(registro.estadoAcceso)) {
         return res.status(400).json({ error: "Este competidor no ha sido escaneado en la entrada del evento" });
     }
-    // findUnique solo admite el id, así que el filtro por modo se hace acá:
-    // si el registro no corresponde al modo activo (prueba vs real), se
-    // trata igual que "no encontrado" — no se puede calificar a alguien del
-    // otro modo.
-    if (registro.esPrueba !== (await modoPruebaActivo())) {
-        return res.status(400).json({ error: "Este competidor no tiene pago confirmado" });
-    }
     // Un juez solo puede calificar a competidores de SU propio escenario
     // (ver AdminUser.escenarioId) — refuerza a nivel API lo que el frontend
     // ya filtra al no mostrarle competidores de otros escenarios.
@@ -914,9 +1032,17 @@ competenciaRouter.post("/preseleccion/:registrationId/calificar", requireRole("J
         return res.status(403).json({ error: "Este competidor no pertenece a tu escenario" });
     }
 
-    const estado = await prisma.estadoCategoria.findUnique({ where: { categoria: registro.categoria } });
+    if (!registro.categoriaId) {
+        return res.status(400).json({ error: "Este competidor no tiene categoría asignada" });
+    }
+    const estado = await prisma.categoriaEvento.findUnique({ where: { id: registro.categoriaId } });
     if (estado?.estatus !== "PRESELECCION" && estado?.estatus !== "REPECHAJE_DESEMPATE") {
         return res.status(400).json({ error: "Esta categoría no está en fase de preselección" });
+    }
+
+    const aplicables = await juecesAplicablesCategoria(registro.categoriaId);
+    if (!aplicables.includes(req.admin!.id)) {
+        return res.status(403).json({ error: "No estás asignado para calificar esta categoría" });
     }
 
     const parsed = puntuacionPreseleccionSchema.safeParse(req.body);
@@ -935,7 +1061,7 @@ competenciaRouter.post("/preseleccion/:registrationId/calificar", requireRole("J
     // repechaje y las categorías de una sola ronda siempre califican en 1.
     const rondaPreseleccion =
         numeroDesempate === 0 && estado.preseleccionDosRondas
-            ? await rondaVigentePreseleccionJuez(req.admin!.id, registro.categoria, registro.preseleccionEscenarioId!)
+            ? await rondaVigentePreseleccionJuez(req.admin!.id, registro.categoriaId, registro.preseleccionEscenarioId!)
             : 1;
     try {
         await prisma.puntuacionPreseleccion.create({
@@ -956,7 +1082,7 @@ competenciaRouter.post("/preseleccion/:registrationId/calificar", requireRole("J
     // ya se fija sola si falta alguien por calificar, así que no hace falta
     // calcular "completo" aquí.
     if (estado.estatus === "REPECHAJE_DESEMPATE") {
-        await intentarResolverRepechaje(registro.categoria);
+        await intentarResolverRepechaje(registro.categoriaId);
     }
 
     return res.status(201).json({ ok: true, rondaPreseleccion });
@@ -1030,7 +1156,7 @@ export interface ResultadoPreseleccionDetallado {
 // generar-top-bracket, pero sin cortar ni exigir que esté completo — acá
 // "completo" es solo un dato más por fila.
 async function calcularResultadosPreseleccionDetallados(
-    categoria: Categoria,
+    categoriaId: string,
     // true solo para /resultados (ver GET .../preseleccion/resultados): esa
     // vista pública es un listado informativo de QUIÉN SE REGISTRÓ, no la
     // cola real de Preselección — ahí sí debe aparecer todo mundo, se haya
@@ -1040,12 +1166,11 @@ async function calcularResultadosPreseleccionDetallados(
     // estadoAcceso / ESTADOS_ACCESO_ELEGIBLES).
     incluirNoEscaneados = false,
 ): Promise<ResultadoPreseleccionDetallado[]> {
-    const dosRondas = await categoriaUsaDosRondas(categoria);
+    const dosRondas = await categoriaUsaDosRondas(categoriaId);
     const participantes = await prisma.registration.findMany({
         where: {
-            categoria,
+            categoriaId,
             estatusPago: "PAGADO",
-            esPrueba: await modoPruebaActivo(),
             ...(incluirNoEscaneados ? {} : { estadoAcceso: { in: ESTADOS_ACCESO_ELEGIBLES } }),
         },
         select: {
@@ -1081,7 +1206,7 @@ async function calcularResultadosPreseleccionDetallados(
     for (const p of participantes) {
         const escenarioId = p.preseleccionEscenario?.id;
         if (escenarioId && !juecesActivosPorEscenario.has(escenarioId)) {
-            juecesActivosPorEscenario.set(escenarioId, await juecesActivosEnEscenario(escenarioId));
+            juecesActivosPorEscenario.set(escenarioId, await juecesActivosEnEscenario(escenarioId, categoriaId));
         }
     }
 
@@ -1143,8 +1268,8 @@ async function calcularResultadosPreseleccionDetallados(
 // corte, "todos calificados" llega ANTES de que se resuelva el repechaje, y
 // mostrar puntajes en esa ventana expondría quiénes están empatados antes de
 // tiempo.
-async function preseleccionRevelada(categoria: Categoria): Promise<boolean> {
-    const estado = await prisma.estadoCategoria.findUnique({ where: { categoria } });
+async function preseleccionRevelada(categoriaId: string): Promise<boolean> {
+    const estado = await prisma.categoriaEvento.findUnique({ where: { id: categoriaId } });
     const estatus = estado?.estatus ?? "NO_INICIADA";
     return estatus !== "PRESELECCION" && estatus !== "REPECHAJE_DESEMPATE";
 }
@@ -1167,18 +1292,15 @@ function ocultarPuntajesSiNoRevelado(
 // Público: la pantalla del evento lee esto sin autenticarse. Ver
 // preseleccionRevelada — mientras la categoría sigue en Preselección/
 // Repechaje, viaja sin puntajes.
-competenciaRouter.get("/categorias/:categoria/preseleccion/resultados", async (req, res) => {
-    const categoria = req.params.categoria as Categoria;
-    if (!TODAS_LAS_CATEGORIAS.includes(categoria)) {
-        return res.status(404).json({ error: "Categoría desconocida" });
-    }
+competenciaRouter.get("/categorias/:categoriaId/preseleccion/resultados", async (req, res) => {
+    const { categoriaId } = req.params;
     // Solo /resultados (vista pública informativa) manda esto — ver
     // calcularResultadosPreseleccionDetallados.
     const incluirNoEscaneados = req.query.incluirNoEscaneados === "1";
 
     const [resultados, revelado] = await Promise.all([
-        calcularResultadosPreseleccionDetallados(categoria, incluirNoEscaneados),
-        preseleccionRevelada(categoria),
+        calcularResultadosPreseleccionDetallados(categoriaId, incluirNoEscaneados),
+        preseleccionRevelada(categoriaId),
     ]);
     return res.json({ resultados: ocultarPuntajesSiNoRevelado(resultados, revelado) });
 });
@@ -1188,15 +1310,14 @@ competenciaRouter.get("/categorias/:categoria/preseleccion/resultados", async (r
 // que el staff pueda seguir el avance de la calificación en vivo y decidir
 // cuándo ya está todo listo para generar el Top Bracket.
 competenciaRouter.get(
-    "/categorias/:categoria/preseleccion/resultados-staff",
+    "/categorias/:categoriaId/preseleccion/resultados-staff",
     requireRole("SUPER_ADMIN", "STAFF_JUECEO"),
     async (req, res) => {
-        const categoria = req.params.categoria as Categoria;
-        if (!TODAS_LAS_CATEGORIAS.includes(categoria)) {
-            return res.status(404).json({ error: "Categoría desconocida" });
+        const categoriaId = req.params.categoriaId;
+        if (typeof categoriaId !== "string") {
+            return res.status(400).json({ error: "Falta categoriaId" });
         }
-
-        const resultados = await calcularResultadosPreseleccionDetallados(categoria);
+        const resultados = await calcularResultadosPreseleccionDetallados(categoriaId);
         return res.json({ resultados });
     },
 );
@@ -1205,25 +1326,28 @@ competenciaRouter.get(
 // pagados de la categoría. Se bloquea si ya existen enfrentamientos para esa
 // categoría (para regenerar hay que borrarlos primero, no se hace aquí).
 competenciaRouter.post(
-    "/categorias/:categoria/generar-bracket",
+    "/categorias/:categoriaId/generar-bracket",
     requireRole("SUPER_ADMIN", "STAFF_JUECEO"),
     async (req, res) => {
-        const categoria = req.params.categoria as Categoria;
-        if (!TODAS_LAS_CATEGORIAS.includes(categoria)) {
+        const categoriaId = req.params.categoriaId;
+        if (typeof categoriaId !== "string") {
+            return res.status(400).json({ error: "Falta categoriaId" });
+        }
+        const categoriaEvento = await prisma.categoriaEvento.findUnique({ where: { id: categoriaId } });
+        if (!categoriaEvento) {
             return res.status(404).json({ error: "Categoría desconocida" });
         }
-        if (categoria === "PUBLICO_GENERAL") {
-            return res.status(400).json({ error: "Público general no compite, no aplica generar bracket" });
+        if (!categoriaEvento.usaPreseleccion) {
+            return res.status(400).json({ error: "Esta categoría no compite, no aplica generar bracket" });
         }
 
-        const estadoActual = await prisma.estadoCategoria.findUnique({ where: { categoria } });
-        if (estadoActual?.estatus === "PRESELECCION" || estadoActual?.estatus === "REPECHAJE_DESEMPATE") {
+        if (categoriaEvento.estatus === "PRESELECCION" || categoriaEvento.estatus === "REPECHAJE_DESEMPATE") {
             return res.status(400).json({
                 error: "Esta categoría está en preselección. Usa 'Generar Top Bracket' en vez del sorteo directo.",
             });
         }
 
-        const existentes = await prisma.enfrentamiento.count({ where: { categoria } });
+        const existentes = await prisma.enfrentamiento.count({ where: { categoriaId } });
         if (existentes > 0) {
             return res.status(409).json({
                 error: "Ya existen enfrentamientos para esta categoría. Bórralos antes de regenerar el bracket.",
@@ -1232,9 +1356,8 @@ competenciaRouter.post(
 
         const competidores = await prisma.registration.findMany({
             where: {
-                categoria,
+                categoriaId,
                 estatusPago: "PAGADO",
-                esPrueba: await modoPruebaActivo(),
                 estadoAcceso: { in: ESTADOS_ACCESO_ELEGIBLES },
             },
             select: { id: true },
@@ -1247,7 +1370,8 @@ competenciaRouter.post(
 
         const totalRondas = totalRondasParaParticipantes(competidores.length);
         const filas = filasParaRonda(
-            categoria,
+            categoriaId,
+            categoriaEvento.eventoId,
             1,
             nombreRonda(1, totalRondas),
             competidores.map((c) => c.id),
@@ -1262,15 +1386,14 @@ competenciaRouter.post(
         // escondiéndole al admin el panel de enfrentamientos por completo).
         await prisma.$transaction([
             prisma.enfrentamiento.createMany({ data: filas }),
-            prisma.estadoCategoria.upsert({
-                where: { categoria },
-                create: { categoria, estatus: "EN_CURSO", totalRondas },
-                update: { estatus: "EN_CURSO", totalRondas },
+            prisma.categoriaEvento.update({
+                where: { id: categoriaId },
+                data: { estatus: "EN_CURSO", totalRondas },
             }),
         ]);
 
         const creados = await prisma.enfrentamiento.findMany({
-            where: { categoria, rondaNumero: 1 },
+            where: { categoriaId, rondaNumero: 1 },
             include: { competidorA: COMPETIDOR_SELECT, competidorB: COMPETIDOR_SELECT, ganador: COMPETIDOR_SELECT },
             orderBy: { orden: "asc" },
         });
@@ -1317,14 +1440,13 @@ interface FaltantePreseleccion {
 // sin ningún juez activo, cuenta como "faltante" (0 jueces activos nunca se
 // puede completar).
 async function calcularRankingPreseleccion(
-    categoria: Categoria,
+    categoriaId: string,
 ): Promise<{ ranking: RankingPreseleccion[]; faltantes: FaltantePreseleccion[] } | { error: string }> {
-    const dosRondas = await categoriaUsaDosRondas(categoria);
+    const dosRondas = await categoriaUsaDosRondas(categoriaId);
     const competidores = await prisma.registration.findMany({
         where: {
-            categoria,
+            categoriaId,
             estatusPago: "PAGADO",
-            esPrueba: await modoPruebaActivo(),
             estadoAcceso: { in: ESTADOS_ACCESO_ELEGIBLES },
         },
         select: {
@@ -1355,7 +1477,10 @@ async function calcularRankingPreseleccion(
     const juecesActivosPorEscenario = new Map<string, number>();
     for (const c of competidores) {
         if (c.preseleccionEscenarioId && !juecesActivosPorEscenario.has(c.preseleccionEscenarioId)) {
-            juecesActivosPorEscenario.set(c.preseleccionEscenarioId, await juecesActivosEnEscenario(c.preseleccionEscenarioId));
+            juecesActivosPorEscenario.set(
+                c.preseleccionEscenarioId,
+                await juecesActivosEnEscenario(c.preseleccionEscenarioId, categoriaId),
+            );
         }
     }
 
@@ -1450,8 +1575,9 @@ type ResultadoRankingYCorte =
 // REPECHAJE_DESEMPATE — en vez de bloquear para que el admin elija a mano.
 // Si no hay empate, arma el Top Bracket con seeding estándar de torneo
 // (emparejarConSiembra) y pasa la categoría a EN_CURSO.
-async function resolverCorteOLanzarRepechaje(categoria: Categoria): Promise<ResultadoRankingYCorte> {
-    const resultadoRanking = await calcularRankingPreseleccion(categoria);
+async function resolverCorteOLanzarRepechaje(categoriaId: string): Promise<ResultadoRankingYCorte> {
+    const categoriaEvento = await prisma.categoriaEvento.findUniqueOrThrow({ where: { id: categoriaId } });
+    const resultadoRanking = await calcularRankingPreseleccion(categoriaId);
     if ("error" in resultadoRanking) {
         return { tipo: "error", status: 400, error: resultadoRanking.error };
     }
@@ -1495,28 +1621,34 @@ async function resolverCorteOLanzarRepechaje(categoria: Categoria): Promise<Resu
             where: { id: { in: idsEmpatados } },
             data: { preseleccionNumeroDesempate: { increment: 1 }, preseleccionEscenarioId: escenarioDestino },
         });
-        await prisma.estadoCategoria.upsert({
-            where: { categoria },
-            create: { categoria, estatus: "REPECHAJE_DESEMPATE" },
-            update: { estatus: "REPECHAJE_DESEMPATE" },
+        await prisma.categoriaEvento.update({
+            where: { id: categoriaId },
+            data: { estatus: "REPECHAJE_DESEMPATE" },
         });
 
         return { tipo: "repechaje", empatados: corte.empatados };
     }
 
     const totalRondas = totalRondasParaParticipantes(corte.topN);
-    const filas = filasParaRonda(categoria, 1, nombreRonda(1, totalRondas), corte.idsCorte, emparejarConSiembra);
+    const filas = filasParaRonda(
+        categoriaId,
+        categoriaEvento.eventoId,
+        1,
+        nombreRonda(1, totalRondas),
+        corte.idsCorte,
+        emparejarConSiembra,
+    );
 
     // Misma razón que en /generar-bracket: una sola transacción evita que
     // una interrupción a mitad de camino deje los enfrentamientos creados
     // con la categoría atascada en PRESELECCION/REPECHAJE_DESEMPATE.
     await prisma.$transaction([
         prisma.enfrentamiento.createMany({ data: filas }),
-        prisma.estadoCategoria.update({ where: { categoria }, data: { estatus: "EN_CURSO", totalRondas } }),
+        prisma.categoriaEvento.update({ where: { id: categoriaId }, data: { estatus: "EN_CURSO", totalRondas } }),
     ]);
 
     const creados = await prisma.enfrentamiento.findMany({
-        where: { categoria, rondaNumero: 1 },
+        where: { categoriaId, rondaNumero: 1 },
         include: { competidorA: COMPETIDOR_SELECT, competidorB: COMPETIDOR_SELECT, ganador: COMPETIDOR_SELECT },
         orderBy: { orden: "asc" },
     });
@@ -1539,13 +1671,12 @@ async function resolverCorteOLanzarRepechaje(categoria: Categoria): Promise<Resu
 // que volver a apretar ningún botón. Si sigue empatado, resolverCorteOLanzarRepechaje
 // ya se encarga de lanzar otra ronda extra ("hasta que desempaten", mismo
 // patrón que la fase 1v1).
-async function intentarResolverRepechaje(categoria: Categoria): Promise<void> {
+async function intentarResolverRepechaje(categoriaId: string): Promise<void> {
     const empatados = await prisma.registration.findMany({
         where: {
-            categoria,
+            categoriaId,
             preseleccionNumeroDesempate: { gt: 0 },
             estatusPago: "PAGADO",
-            esPrueba: await modoPruebaActivo(),
             estadoAcceso: { in: ESTADOS_ACCESO_ELEGIBLES },
         },
         select: { id: true, preseleccionEscenarioId: true, preseleccionNumeroDesempate: true },
@@ -1553,14 +1684,14 @@ async function intentarResolverRepechaje(categoria: Categoria): Promise<void> {
     if (empatados.length === 0) return;
 
     for (const c of empatados) {
-        const juecesActivos = c.preseleccionEscenarioId ? await juecesActivosEnEscenario(c.preseleccionEscenarioId) : 0;
+        const juecesActivos = c.preseleccionEscenarioId ? await juecesActivosEnEscenario(c.preseleccionEscenarioId, categoriaId) : 0;
         const { calificacionesRecibidas } = await puntajePreseleccion(c.id, c.preseleccionNumeroDesempate);
         if (juecesActivos === 0 || calificacionesRecibidas < juecesActivos) return;
     }
 
-    const resultado = await resolverCorteOLanzarRepechaje(categoria);
+    const resultado = await resolverCorteOLanzarRepechaje(categoriaId);
     if (resultado.tipo === "error") {
-        console.error(`No se pudo resolver el repechaje de preselección de ${categoria}: ${resultado.error}`);
+        console.error(`No se pudo resolver el repechaje de preselección de ${categoriaId}: ${resultado.error}`);
     }
 }
 
@@ -1572,30 +1703,33 @@ async function intentarResolverRepechaje(categoria: Categoria): Promise<void> {
 // hay empate exacto en la frontera del corte, lanza automáticamente una
 // ronda extra de repechaje en vez de bloquear (ver resolverCorteOLanzarRepechaje).
 competenciaRouter.post(
-    "/categorias/:categoria/generar-top-bracket",
+    "/categorias/:categoriaId/generar-top-bracket",
     requireRole("SUPER_ADMIN", "STAFF_JUECEO"),
     async (req, res) => {
-        const categoria = req.params.categoria as Categoria;
-        if (!TODAS_LAS_CATEGORIAS.includes(categoria)) {
+        const categoriaId = req.params.categoriaId;
+        if (typeof categoriaId !== "string") {
+            return res.status(400).json({ error: "Falta categoriaId" });
+        }
+        const categoriaEvento = await prisma.categoriaEvento.findUnique({ where: { id: categoriaId } });
+        if (!categoriaEvento) {
             return res.status(404).json({ error: "Categoría desconocida" });
         }
-        if (categoria === "PUBLICO_GENERAL") {
-            return res.status(400).json({ error: "Público general no compite, no aplica generar bracket" });
+        if (!categoriaEvento.usaPreseleccion) {
+            return res.status(400).json({ error: "Esta categoría no compite, no aplica generar bracket" });
         }
 
-        const estado = await prisma.estadoCategoria.findUnique({ where: { categoria } });
-        if (estado?.estatus !== "PRESELECCION") {
+        if (categoriaEvento.estatus !== "PRESELECCION") {
             return res.status(400).json({ error: "Esta categoría no está en fase de preselección" });
         }
 
-        const existentes = await prisma.enfrentamiento.count({ where: { categoria } });
+        const existentes = await prisma.enfrentamiento.count({ where: { categoriaId } });
         if (existentes > 0) {
             return res.status(409).json({
                 error: "Ya existen enfrentamientos para esta categoría. Bórralos antes de regenerar el bracket.",
             });
         }
 
-        const resultado = await resolverCorteOLanzarRepechaje(categoria);
+        const resultado = await resolverCorteOLanzarRepechaje(categoriaId);
         if (resultado.tipo === "error") {
             return res.status(resultado.status).json({ error: resultado.error, faltantes: resultado.faltantes });
         }
@@ -1617,19 +1751,20 @@ competenciaRouter.post(
 // de cada competidor desde /mi-desglose, no debe poder bajarse de ningún
 // endpoint público, ni siquiera uno que la pantalla ya no renderiza.
 competenciaRouter.get("/enfrentamientos", async (req, res) => {
-    const rawCategoria = req.query.categoria;
-    if (rawCategoria !== undefined && typeof rawCategoria !== "string") {
-        return res.status(400).json({ error: "Categoría inválida" });
+    const categoriaId = req.query.categoriaId;
+    if (categoriaId !== undefined && typeof categoriaId !== "string") {
+        return res.status(400).json({ error: "categoriaId inválido" });
     }
-    const categoria = rawCategoria as Categoria | undefined;
-    if (categoria && !TODAS_LAS_CATEGORIAS.includes(categoria)) {
-        return res.status(400).json({ error: "Categoría desconocida" });
+
+    const eventoActivo = await resolverEventoActivo();
+    if (!eventoActivo) {
+        return res.json({ enfrentamientos: [] });
     }
 
     const enfrentamientos = await prisma.enfrentamiento.findMany({
-        ...(categoria ? { where: { categoria } } : {}),
+        where: { eventoId: eventoActivo.id, ...(categoriaId ? { categoriaId } : {}) },
         include: { competidorA: COMPETIDOR_SELECT, competidorB: COMPETIDOR_SELECT, ganador: COMPETIDOR_SELECT },
-        orderBy: [{ categoria: "asc" }, { orden: "asc" }],
+        orderBy: [{ categoriaId: "asc" }, { orden: "asc" }],
     });
 
     const conPuntaje = await conPuntajes(enfrentamientos);
@@ -1644,17 +1779,40 @@ competenciaRouter.get(
     "/enfrentamientos/en-curso",
     requireRole("JUEZ", "SUPER_ADMIN", "STAFF_JUECEO"),
     async (req, res) => {
-        const enfrentamientos = await prisma.enfrentamiento.findMany({
-            where: { estatus: "EN_CURSO" },
+        const eventoActivo = await resolverEventoActivo();
+        if (!eventoActivo) {
+            return res.json({ enfrentamientos: [] });
+        }
+
+        const todos = await prisma.enfrentamiento.findMany({
+            where: { eventoId: eventoActivo.id, estatus: "EN_CURSO" },
             include: { competidorA: COMPETIDOR_SELECT, competidorB: COMPETIDOR_SELECT, ganador: COMPETIDOR_SELECT },
-            orderBy: [{ categoria: "asc" }, { orden: "asc" }],
+            orderBy: [{ categoriaId: "asc" }, { orden: "asc" }],
         });
 
-        const ids = enfrentamientos.map((e) => e.id);
+        // Jueces aplicables por categoría (ver juecesAplicablesCategoria): un
+        // JUEZ solo ve/cuenta para las categorías a las que está asignado (o
+        // todas, si esa categoría no tiene ninguna asignación configurada) —
+        // ya no hace falta desactivarlo a mano para que "no le toque" una
+        // categoría que no es la suya.
+        const categoriaIds = [...new Set(todos.map((e) => e.categoriaId).filter((id): id is string => !!id))];
+        const aplicablesPorCategoria = new Map<string, string[]>(
+            await Promise.all(
+                categoriaIds.map(async (categoriaId) => [categoriaId, await juecesAplicablesCategoria(categoriaId)] as const),
+            ),
+        );
+        const aplicablesSinCategoria = await juecesAplicablesCategoria(null, eventoActivo.id);
+        const aplicablesDe = (e: (typeof todos)[number]) =>
+            e.categoriaId ? (aplicablesPorCategoria.get(e.categoriaId) ?? []) : aplicablesSinCategoria;
+
         const juezId = req.admin!.id;
+        const esJuez = req.admin!.rol === "JUEZ";
+        const enfrentamientos = esJuez ? todos.filter((e) => aplicablesDe(e).includes(juezId)) : todos;
+
+        const ids = enfrentamientos.map((e) => e.id);
         const numeroDesempatePorId = new Map(enfrentamientos.map((e) => [e.id, e.numeroDesempate]));
 
-        const [misCalificaciones, conteos, juecesActivos] = await Promise.all([
+        const [misCalificaciones, conteos] = await Promise.all([
             prisma.calificacionJuez.findMany({
                 where: { juezId, enfrentamientoId: { in: ids } },
                 select: { enfrentamientoId: true, numeroDesempate: true },
@@ -1664,7 +1822,6 @@ competenciaRouter.get(
                 where: { enfrentamientoId: { in: ids } },
                 _count: { id: true },
             }),
-            prisma.adminUser.count({ where: { rol: "JUEZ", activo: true } }),
         ]);
 
         // Ambos filtrados a la ronda de desempate VIGENTE de cada
@@ -1686,7 +1843,7 @@ competenciaRouter.get(
             ...e,
             yaCalifique: yaCalifique.has(e.id),
             calificacionesRecibidas: conteoPorId.get(e.id) ?? 0,
-            juecesActivos,
+            juecesActivos: aplicablesDe(e).length,
         }));
 
         return res.json({ enfrentamientos: resultado });
@@ -1711,6 +1868,11 @@ competenciaRouter.post("/enfrentamientos/:id/calificar", requireRole("JUEZ"), as
     }
     if (!enfrentamiento.competidorAId || !enfrentamiento.competidorBId) {
         return res.status(400).json({ error: "Esta batalla no tiene dos competidores (¿es un bye?)" });
+    }
+
+    const aplicables = await juecesAplicablesCategoria(enfrentamiento.categoriaId, enfrentamiento.eventoId);
+    if (!aplicables.includes(req.admin!.id)) {
+        return res.status(403).json({ error: "No estás asignado para calificar esta categoría" });
     }
 
     const parsed = calificarSchema.safeParse(req.body);
@@ -1745,8 +1907,13 @@ competenciaRouter.post("/enfrentamientos", requireRole("SUPER_ADMIN", "STAFF_JUE
         return res.status(400).json({ errors: parsed.error.flatten() });
     }
 
+    const categoriaEvento = await prisma.categoriaEvento.findUnique({ where: { id: parsed.data.categoriaId } });
+    if (!categoriaEvento) {
+        return res.status(404).json({ error: "Categoría desconocida" });
+    }
+
     const enfrentamiento = await prisma.enfrentamiento.create({
-        data: sinIndefinidos(parsed.data),
+        data: { ...sinIndefinidos(parsed.data), eventoId: categoriaEvento.eventoId },
         include: { competidorA: COMPETIDOR_SELECT, competidorB: COMPETIDOR_SELECT, ganador: COMPETIDOR_SELECT },
     });
 
@@ -1830,6 +1997,66 @@ competenciaRouter.post("/enfrentamientos/:id/finalizar-baile", requireRole("SUPE
     return res.json({ enfrentamiento: actualizado });
 });
 
+// Solo SUPER_ADMIN: pausa técnica (ej. falla de sonido) — congela el
+// cronómetro en vivo de /pantalla y de Competencia a la mitad de la batalla
+// sin perder en qué punto iba. Ver pausadoEn/pausaAcumuladaMs en
+// schema.prisma y calcularLimites en frontend/src/app/pantalla/SecuenciaBatalla.tsx.
+competenciaRouter.post("/enfrentamientos/:id/pausar", requireRole("SUPER_ADMIN"), async (req, res) => {
+    const { id } = req.params;
+    if (typeof id !== "string") {
+        return res.status(400).json({ error: "Falta id" });
+    }
+
+    const enfrentamiento = await prisma.enfrentamiento.findUnique({ where: { id } });
+    if (!enfrentamiento) {
+        return res.status(404).json({ error: "Enfrentamiento no encontrado" });
+    }
+    if (enfrentamiento.estatus !== "EN_CURSO") {
+        return res.status(400).json({ error: "Esta batalla no está en curso" });
+    }
+    if (enfrentamiento.pausadoEn) {
+        return res.status(409).json({ error: "Esta batalla ya está pausada" });
+    }
+
+    const actualizado = await prisma.enfrentamiento.update({
+        where: { id },
+        data: { pausadoEn: new Date() },
+        include: { competidorA: COMPETIDOR_SELECT, competidorB: COMPETIDOR_SELECT, ganador: COMPETIDOR_SELECT },
+    });
+
+    return res.json({ enfrentamiento: actualizado });
+});
+
+// Solo SUPER_ADMIN: reanuda una batalla pausada — suma la duración real de
+// la pausa a pausaAcumuladaMs (se resta del tiempo transcurrido en
+// calcularLimites) y limpia pausadoEn.
+competenciaRouter.post("/enfrentamientos/:id/reanudar", requireRole("SUPER_ADMIN"), async (req, res) => {
+    const { id } = req.params;
+    if (typeof id !== "string") {
+        return res.status(400).json({ error: "Falta id" });
+    }
+
+    const enfrentamiento = await prisma.enfrentamiento.findUnique({ where: { id } });
+    if (!enfrentamiento) {
+        return res.status(404).json({ error: "Enfrentamiento no encontrado" });
+    }
+    if (!enfrentamiento.pausadoEn) {
+        return res.status(400).json({ error: "Esta batalla no está pausada" });
+    }
+
+    const duracionPausaMs = Date.now() - enfrentamiento.pausadoEn.getTime();
+    const actualizado = await prisma.enfrentamiento.update({
+        where: { id },
+        data: {
+            pausadoEn: null,
+            pausaAcumuladaMs: enfrentamiento.pausaAcumuladaMs + Math.max(0, duracionPausaMs),
+        },
+        include: { competidorA: COMPETIDOR_SELECT, competidorB: COMPETIDOR_SELECT, ganador: COMPETIDOR_SELECT },
+    });
+
+    return res.json({ enfrentamiento: actualizado });
+});
+
 competenciaRouter.patch("/enfrentamientos/:id", requireRole("SUPER_ADMIN", "STAFF_JUECEO"), async (req, res) => {
     const { id } = req.params;
     if (typeof id !== "string") {
@@ -1853,7 +2080,7 @@ competenciaRouter.patch("/enfrentamientos/:id", requireRole("SUPER_ADMIN", "STAF
         });
 
         if (enfrentamiento.estatus === "FINALIZADO" && enfrentamiento.ganadorId) {
-            await intentarAvanzarRonda(enfrentamiento.categoria, enfrentamiento.rondaNumero);
+            await intentarAvanzarRonda(enfrentamiento.categoriaId!, enfrentamiento.rondaNumero);
         }
 
         return res.json({ enfrentamiento });
@@ -1885,10 +2112,15 @@ competenciaRouter.get("/mi-desglose/buscar", miDesgloseLimiter, async (req, res)
     }
     const { nombre } = parsed.data;
 
+    const eventoActivo = await resolverEventoActivo();
+    if (!eventoActivo) {
+        return res.json({ resultados: [] });
+    }
+
     const registros = await prisma.registration.findMany({
         where: {
+            eventoId: eventoActivo.id,
             estatusPago: "PAGADO",
-            esPrueba: await modoPruebaActivo(),
             nombreArtistico: { contains: nombre, mode: "insensitive" },
         },
         select: { id: true, nombreArtistico: true, nombres: true, apellidos: true, categoria: true, competidorId: true },
@@ -1927,11 +2159,15 @@ competenciaRouter.get("/mi-desglose", miDesgloseLimiter, async (req, res) => {
         return res.status(400).json({ error: "Falta el id del competidor" });
     }
 
+    const eventoActivo = await resolverEventoActivo();
+    if (!eventoActivo) {
+        return res.status(404).json({ error: "No encontramos ese competidor" });
+    }
     const registro = await prisma.registration.findFirst({
         where: {
             id: idParam,
+            eventoId: eventoActivo.id,
             estatusPago: "PAGADO",
-            esPrueba: await modoPruebaActivo(),
         },
     });
     if (!registro) {
@@ -1943,8 +2179,8 @@ competenciaRouter.get("/mi-desglose", miDesgloseLimiter, async (req, res) => {
     // salió de Preselección/Repechaje (Top Bracket generado), no apenas
     // porque ya calificaron todos los jueces (ver preseleccionRevelada).
     let preseleccion: { puntajeTotal: number; desglose: DesglosePuntaje } | null = null;
-    if (registro.preseleccionEscenarioId) {
-        const revelado = await preseleccionRevelada(registro.categoria);
+    if (registro.preseleccionEscenarioId && registro.categoriaId) {
+        const revelado = await preseleccionRevelada(registro.categoriaId);
         if (revelado) {
             const { puntajeTotal, desglose } = await puntajePreseleccion(registro.id, registro.preseleccionNumeroDesempate);
             if (puntajeTotal != null && desglose) {

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { prisma } from "../lib/prisma";
 import { requireRole } from "../middleware/requireAuth";
-import { modoPruebaActivo } from "../lib/modoEvento";
+import { resolverEventoActivo } from "../lib/modoEvento";
 import { CATEGORIAS_LABEL } from "../config/catalog";
 
 export const workshopsRouter = Router();
@@ -13,10 +13,15 @@ export const workshopsRouter = Router();
 // sobre esta misma lista (son a lo más unos cientos de filas, no hace falta
 // ida y vuelta al servidor por cada tecla).
 workshopsRouter.get("/", requireRole("SUPER_ADMIN", "STAFF_ACCESO"), async (_req, res) => {
+    const eventoActivo = await resolverEventoActivo();
+    if (!eventoActivo) {
+        return res.json({ workshops: [] });
+    }
+
     const registros = await prisma.registration.findMany({
         where: {
+            eventoId: eventoActivo.id,
             estatusPago: "PAGADO",
-            esPrueba: await modoPruebaActivo(),
             OR: [{ workshopsSeleccionados: { isEmpty: false } }, { workshopsOpenStyleSeleccionados: { isEmpty: false } }],
         },
         select: {
@@ -38,7 +43,7 @@ workshopsRouter.get("/", requireRole("SUPER_ADMIN", "STAFF_ACCESO"), async (_req
     const workshops = registros.map((r) => ({
         ...r,
         tipo: r.categoria === "PUBLICO_GENERAL" ? ("PUBLICO" as const) : ("COMPETIDOR" as const),
-        categoriaLabel: CATEGORIAS_LABEL[r.categoria],
+        categoriaLabel: r.categoria ? CATEGORIAS_LABEL[r.categoria] : null,
     }));
 
     return res.json({ workshops });

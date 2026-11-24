@@ -10,10 +10,10 @@ import { adminsRouter } from "./routes/admins";
 import { competenciaRouter } from "./routes/competencia";
 import { pantallaRouter } from "./routes/pantalla";
 import { vistaRegistrosRouter } from "./routes/vistaRegistros";
-import { configuracionEventoRouter } from "./routes/configuracionEvento";
-import { registrationsPruebaRouter } from "./routes/registrationsPrueba";
 import { escenariosRouter } from "./routes/escenarios";
 import { workshopsRouter } from "./routes/workshops";
+import { eventosRouter } from "./routes/eventos";
+import { academiasRouter } from "./routes/academias";
 import { origenesFrontendPermitidos } from "./lib/origenes";
 
 
@@ -61,11 +61,11 @@ app.use("/api/webhooks/stripe", stripeWebhookRouter)
 app.use(express.json());
 app.use(cookieParser());
 app.use("/api/registrations", registrationsRouter);
-app.use("/api/registrations-prueba", registrationsPruebaRouter);
-app.use("/api/configuracion-evento", configuracionEventoRouter);
 app.use("/api/access", accessRouter);
 app.use("/api/auth", authRouter);
 app.use("/api/admins", adminsRouter);
+app.use("/api/eventos", eventosRouter);
+app.use("/api/academias", academiasRouter);
 app.use("/api/escenarios", escenariosRouter);
 app.use("/api/competencia", competenciaRouter);
 app.use("/api/workshops", workshopsRouter);

@@ -12,14 +12,28 @@ import { reintentarResolucionesPendientes, reintentarRepechajesPendientes } from
 // nada si algún día vuelve a hacer falta.
 const ROLES = ["SUPER_ADMIN", "STAFF_ACCESO", "JUEZ"] as const;
 
-const crearAdminSchema = z.object({
-    nombre: z.string().trim().min(1),
-    correo: z.string().trim().email(),
-    password: z.string().min(8, "La contraseña debe tener al menos 8 caracteres"),
-    rol: z.enum(ROLES),
-    // Solo tiene efecto para rol JUEZ (ver AdminUser.escenarioId en el schema).
-    escenarioId: z.string().uuid().nullable().optional(),
-});
+const crearAdminSchema = z
+    .object({
+        nombre: z.string().trim().min(1),
+        correo: z.string().trim().email(),
+        password: z.string().min(8, "La contraseña debe tener al menos 8 caracteres"),
+        rol: z.enum(ROLES),
+        // Solo tiene efecto para rol JUEZ (ver AdminUser.escenarioId en el schema).
+        escenarioId: z.string().uuid().nullable().optional(),
+        // Evento al que queda atado este usuario — null solo tiene sentido para
+        // SUPER_ADMIN (acceso a todos los eventos), ver AdminUser.eventoId.
+        eventoId: z.string().uuid().nullable().optional(),
+    })
+    // Sin esto, un STAFF_ACCESO/JUEZ creado con eventoId null (o sin mandarlo)
+    // queda huérfano de evento — invisible para juecesAplicablesCategoria y
+    // para cualquier endpoint que filtre por eventoId del evento activo (ver
+    // bug real: un juez así no aparecía en el checklist "Jueces asignados" de
+    // /admin/competencia ni contaba en el conteo de respaldo, aunque la
+    // cuenta existiera y estuviera activa).
+    .refine((data) => data.rol === "SUPER_ADMIN" || !!data.eventoId, {
+        message: "Falta el evento al que se asigna esta cuenta (solo SUPER_ADMIN puede quedar sin evento)",
+        path: ["eventoId"],
+    });
 
 const editarAdminSchema = z.object({
     nombre: z.string().trim().min(1).optional(),
@@ -27,6 +41,7 @@ const editarAdminSchema = z.object({
     activo: z.boolean().optional(),
     password: z.string().min(8, "La contraseña debe tener al menos 8 caracteres").optional(),
     escenarioId: z.string().uuid().nullable().optional(),
+    eventoId: z.string().uuid().nullable().optional(),
 });
 
 export const adminsRouter = Router();
@@ -42,10 +57,17 @@ const ADMIN_SELECT = {
     createdAt: true,
     escenarioId: true,
     escenario: { select: { id: true, nombre: true } },
+    eventoId: true,
+    evento: { select: { id: true, nombre: true } },
 } as const;
 
-adminsRouter.get("/", async (_req, res) => {
+// Sin filtro: SUPER_ADMIN administra cuentas de todos los eventos desde una
+// sola vista (puede filtrar/organizar client-side por evento). Para acotar a
+// un evento específico se puede pasar ?eventoId=.
+adminsRouter.get("/", async (req, res) => {
+    const eventoId = typeof req.query.eventoId === "string" ? req.query.eventoId : undefined;
     const admins = await prisma.adminUser.findMany({
+        where: eventoId ? { eventoId } : {},
         select: ADMIN_SELECT,
         orderBy: { createdAt: "asc" },
     });
@@ -58,10 +80,17 @@ adminsRouter.post("/", async (req, res) => {
         return res.status(400).json({ errors: parsed.error.flatten() });
     }
 
-    const { nombre, correo, password, rol, escenarioId } = parsed.data;
+    const { nombre, correo, password, rol, escenarioId, eventoId } = parsed.data;
     try {
         const admin = await prisma.adminUser.create({
-            data: { nombre, correo, rol, passwordHash: await hashPassword(password), escenarioId: escenarioId ?? null },
+            data: {
+                nombre,
+                correo,
+                rol,
+                passwordHash: await hashPassword(password),
+                escenarioId: escenarioId ?? null,
+                eventoId: rol === "SUPER_ADMIN" ? null : (eventoId ?? null),
+            },
             select: ADMIN_SELECT,
         });
         return res.status(201).json({ admin });
@@ -85,6 +114,23 @@ adminsRouter.patch("/:id", async (req, res) => {
 
     if (resto.activo === false && id === req.admin?.id) {
         return res.status(400).json({ error: "No puedes desactivar tu propia cuenta" });
+    }
+
+    // Mismo invariante que al crear (ver crearAdminSchema): el rol/eventoId
+    // resultante de aplicar este PATCH nunca debe dejar a un STAFF_ACCESO/
+    // JUEZ sin evento — un PATCH parcial (ej. solo cambia el rol, o solo
+    // intenta limpiar el escenario) podía violarlo sin que nada se diera
+    // cuenta.
+    if (resto.rol !== undefined || resto.eventoId !== undefined) {
+        const actual = await prisma.adminUser.findUnique({ where: { id }, select: { rol: true, eventoId: true } });
+        if (!actual) {
+            return res.status(404).json({ error: "Cuenta no encontrada" });
+        }
+        const rolFinal = resto.rol ?? actual.rol;
+        const eventoIdFinal = resto.eventoId !== undefined ? resto.eventoId : actual.eventoId;
+        if (rolFinal !== "SUPER_ADMIN" && !eventoIdFinal) {
+            return res.status(400).json({ error: "Falta el evento al que se asigna esta cuenta (solo SUPER_ADMIN puede quedar sin evento)" });
+        }
     }
 
     try {

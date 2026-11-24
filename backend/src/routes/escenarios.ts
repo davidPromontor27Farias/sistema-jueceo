@@ -5,6 +5,7 @@ import { requireRole } from "../middleware/requireAuth";
 import { sinIndefinidos } from "../lib/utils";
 
 const crearEscenarioSchema = z.object({
+    eventoId: z.string().uuid(),
     nombre: z.string().trim().min(1),
     orden: z.number().int().default(0),
     activo: z.boolean().default(true),
@@ -18,8 +19,12 @@ const editarEscenarioSchema = z.object({
 
 export const escenariosRouter = Router();
 
-escenariosRouter.get("/", requireRole("SUPER_ADMIN", "STAFF_JUECEO"), async (_req, res) => {
-    const escenarios = await prisma.escenario.findMany({ orderBy: { orden: "asc" } });
+escenariosRouter.get("/", requireRole("SUPER_ADMIN", "STAFF_JUECEO"), async (req, res) => {
+    const eventoId = typeof req.query.eventoId === "string" ? req.query.eventoId : undefined;
+    if (!eventoId) {
+        return res.status(400).json({ error: "Falta eventoId" });
+    }
+    const escenarios = await prisma.escenario.findMany({ where: { eventoId }, orderBy: { orden: "asc" } });
     return res.json({ escenarios });
 });
 

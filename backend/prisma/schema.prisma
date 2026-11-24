@@ -22,9 +22,206 @@ enum Categoria {
   OPEN_STYLE_1V1
 }
 
+// Fase "Eventos dinámicos": una edición completa de la competencia (ej. "The
+// Boss — Marzo 2027"), con su propia configuración, participantes e
+// historial. No hay cadencia fija (no es "uno por año") y las transiciones de
+// estatus SIEMPRE las dispara el SUPER_ADMIN a mano, nunca por fecha — ver
+// fechaInicio/fechaFin, que son solo informativas para el pase/PDF/.ics.
+// Durante la migración convive con el enum Categoria y EstadoCategoria
+// viejos (ver backfillEventoActual.ts); se eliminan una vez confirmado que el
+// evento migrado opera igual que antes.
+enum EstatusEvento {
+  BORRADOR
+  ACTIVO
+  FINALIZADO
+  ARCHIVADO
+}
+
+model Evento {
+  id      String        @id @default(uuid())
+  nombre  String
+  // Texto libre asignado por el admin al crear el evento (ej. "BOSSMAR27"),
+  // usado como prefijo de Registration.competidorId — cada evento reinicia
+  // su propio folio en 1, ver stripeWebhook.ts.
+  slug    String        @unique
+  estatus EstatusEvento @default(BORRADOR)
+
+  fechaInicio DateTime
+  fechaFin    DateTime
+  ubicacion   String?
+
+  // Reemplaza las constantes de preventa de catalog.ts (Sub-fase B).
+  preventaFechaInicio              DateTime?
+  preventaFechaFin                 DateTime?
+  preventaCupoMaximo               Int?
+  preventaPorcentajeDescuento      Float?
+  precioWorkshopBundle3MXNCentavos Int?
+  precioOpenStyleAddonMXNCentavos  Int?
+
+  // Contenido editable del panel de marca que ve el público en /registro —
+  // reemplaza el título/bullets/imagen fijos de RegistroWizard.tsx para que
+  // cada edición pueda tener su propio mensaje sin tocar código. Nulo/vacío
+  // = usa el texto e imagen por defecto (ver HERO_* en RegistroWizard.tsx).
+  heroTitulo    String?
+  heroBullets   String[] @default([])
+  heroImagenUrl String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  categorias      CategoriaEvento[]
+  paquetes        PaqueteEvento[]
+  workshops       WorkshopEvento[]
+  escenarios      Escenario[]
+  adminUsers      AdminUser[]
+  registrations   Registration[]
+  enfrentamientos Enfrentamiento[]
+  pantallaEstado  PantallaEstado?
+
+  @@map("eventos")
+}
+
+// Paquete base que se puede comprar en un evento (ej. "The Boss Entry",
+// "Entrada General") — reemplaza las tablas fijas de precios en catalog.ts.
+// Los workshops (add-on) se guardan aparte en WorkshopEvento.
+model PaqueteEvento {
+  id       String @id @default(uuid())
+  eventoId String
+  evento   Evento @relation(fields: [eventoId], references: [id])
+
+  nombre            String
+  descripcion       String
+  tipoParticipacion TipoParticipacion
+  precioMXNCentavos Int
+  // El precio ya incluye los 3 workshops de la categoría — no se suma nada
+  // extra por workshopsSeleccionados (ej. "The Boss Experience"/"VIP").
+  incluyeWorkshops  Boolean           @default(false)
+  // El precio se calcula 100% por los workshops elegidos (ver precioWorkshops
+  // en backend/src/lib/precios.ts) — precioMXNCentavos de esta fila no aplica.
+  esSoloWorkshops   Boolean           @default(false)
+  elegiblePreventa  Boolean           @default(false)
+  orden             Int               @default(0)
+  activo            Boolean           @default(true)
+
+  registrations Registration[]
+
+  @@unique([eventoId, nombre])
+  @@map("paquetes_evento")
+}
+
+// Workshop de un evento (ej. "Powermoves — Bboy Lil G"). `tipo` agrupa los
+// workshops por rama (ej. "BREAKING", "OPEN_STYLE") y `numero` es la posición
+// 1..3 dentro de esa rama — Registration.workshopsSeleccionados/
+// workshopsOpenStyleSeleccionados siguen guardando solo el número, no el id,
+// así que cualquier pantalla que necesite el nombre completo resuelve contra
+// esta tabla scopeada al evento del registro.
+model WorkshopEvento {
+  id       String @id @default(uuid())
+  eventoId String
+  evento   Evento @relation(fields: [eventoId], references: [id])
+
+  tipo                        String
+  numero                      Int
+  nombre                      String
+  instructor                  String
+  precioIndividualMXNCentavos Int
+  orden                       Int    @default(0)
+
+  @@unique([eventoId, tipo, numero])
+  @@map("workshops_evento")
+}
+
+// Lista de academias/crews conocidas para el picklist de "Academia / Crew"
+// del formulario de registro — GLOBAL (no scoped a un evento): las mismas
+// academias de la escena participan en cualquier edición, así que no tiene
+// sentido volver a capturarlas cada vez que se crea un evento nuevo. El
+// campo Registration.academiaCrew sigue siendo texto libre (el formulario
+// también ofrece "Otra... escribir"), así que borrar una fila de aquí no
+// afecta registros ya existentes que la hayan usado.
+model AcademiaConocida {
+  id     String @id @default(uuid())
+  nombre String @unique
+
+  createdAt DateTime @default(now())
+
+  @@map("academias_conocidas")
+}
+
+// Catálogo de categorías de un evento (reemplaza el enum Categoria fijo) +
+// estado en vivo de la competencia de esa categoría (fusiona lo que hoy es
+// EstadoCategoria, que era una fila-singleton por valor de enum). Al vivir ya
+// scopeada por eventoId, el aislamiento entre ediciones es automático.
+model CategoriaEvento {
+  id       String @id @default(uuid())
+  eventoId String
+  evento   Evento @relation(fields: [eventoId], references: [id])
+
+  nombre            String
+  comentario        String?
+  minEdad           Int?
+  maxEdad           Int?
+  // [] = sin restricción de sexo.
+  sexoPermitido     Sexo[]
+  // Reemplaza el sentinel "categoria === PUBLICO_GENERAL": quien se registra
+  // como público ve esta categoría (sin selector) y los paquetes de tipo
+  // PUBLICO; quien compite ve las de tipo COMPETIDOR. Ver registrationSchema.
+  tipoParticipacion TipoParticipacion @default(COMPETIDOR)
+  usaPreseleccion   Boolean           @default(true)
+  // Reemplaza el sentinel "categoria === OPEN_STYLE_1V1": evita ofrecer el
+  // addon "¿quieres agregar Open Style?" a quien ya se está registrando
+  // directo en la categoría de Open Style.
+  esOpenStyle       Boolean           @default(false)
+  orden             Int               @default(0)
+
+  // --- lo que hoy es EstadoCategoria ---
+  estatus               EstatusCompetencia @default(NO_INICIADA)
+  totalRondas           Int?
+  preseleccionDosRondas Boolean            @default(false)
+
+  updatedAt DateTime @updatedAt
+
+  registrations      Registration[]
+  enfrentamientos    Enfrentamiento[]
+  pantallasEnfocando PantallaEstado[]
+  juecesAsignados    JuezCategoria[]
+
+  @@unique([eventoId, nombre])
+  @@map("categorias_evento")
+}
+
+// Precarga de "qué jueces califican esta categoría" (ver JuezCategoria en
+// AdminUser) — se configura con antelación (no depende de que la categoría
+// ya haya arrancado) y reemplaza, para quien lo use, el viejo hábito de
+// activar/desactivar jueces a mano entre categorías cuando el panel completo
+// de jueces del evento no es el mismo para todas. Sin ninguna fila para una
+// categoría dada, el sistema cae al comportamiento de siempre: cuentan TODOS
+// los jueces activos del evento (ver juecesAplicablesCategoria en
+// backend/src/routes/competencia.ts) — así un evento chico con un solo panel
+// de jueces para todo no tiene que configurar nada de esto.
+model JuezCategoria {
+  id          String          @id @default(uuid())
+  juezId      String
+  juez        AdminUser       @relation(fields: [juezId], references: [id])
+  categoriaId String
+  categoria   CategoriaEvento @relation(fields: [categoriaId], references: [id])
+  createdAt   DateTime        @default(now())
+
+  @@unique([juezId, categoriaId])
+  @@map("jueces_categoria")
+}
+
 enum Sexo {
   MASCULINO
   FEMENINO
+}
+
+// Quién puede elegir una categoría o paquete: competidor (baila) o público
+// (espectador). Reemplaza el sentinel "PUBLICO_GENERAL" que antes vivía
+// hardcodeado como un valor más del enum Categoria — ver CategoriaEvento.tipoParticipacion
+// y PaqueteEvento.tipoParticipacion (Sub-fase B, "Eventos dinámicos").
+enum TipoParticipacion {
+  COMPETIDOR
+  PUBLICO
 }
 
 enum TipoBoleto {
@@ -83,20 +280,28 @@ model AdminUser {
   escenarioId String?
   escenario   Escenario? @relation(fields: [escenarioId], references: [id])
 
+  // Evento al que está asignado este usuario. NULL = SUPER_ADMIN con acceso a
+  // todos los eventos (ve el selector completo en el panel); con valor =
+  // STAFF_ACCESO/STAFF_JUECEO/JUEZ atado a un solo evento, mismo patrón que
+  // escenarioId arriba. Nullable durante la migración (Sub-fase A) para
+  // convivir con los AdminUser ya existentes hasta el backfill.
+  eventoId String?
+  evento   Evento? @relation(fields: [eventoId], references: [id])
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  calificacionesEmitidas          CalificacionJuez[]
+  calificacionesEmitidas           CalificacionJuez[]
   puntuacionesPreseleccionEmitidas PuntuacionPreseleccion[]
-  eventosAcceso                   AccesoEvento[]
+  eventosAcceso                    AccesoEvento[]
+  categoriasAsignadas              JuezCategoria[]
 
   @@map("admin_users")
 }
 
 // Escenario físico (tarima) donde se corre la fase de Preselección en
-// paralelo con otros escenarios. Catálogo simple, sin FK a un "evento" (el
-// sistema opera sobre un único evento activo a la vez, igual que
-// ConfiguracionEvento). Los jueces (AdminUser.escenarioId) se reparten entre
+// paralelo con otros escenarios, ahora propio de un Evento (ver eventoId
+// arriba). Los jueces (AdminUser.escenarioId) se reparten entre
 // escenarios; los competidores de cada categoría se dividen proporcionalmente
 // por orden de registro entre los escenarios que tengan al menos un juez
 // activo asignado al momento de iniciar la Preselección de esa categoría —
@@ -108,6 +313,12 @@ model Escenario {
   // proporcionales, y define el orden de despliegue en el panel de admin.
   orden  Int     @default(0)
   activo Boolean @default(true)
+
+  // Nullable durante la migración (Sub-fase A). Una vez con backfill, nombre
+  // deja de ser @unique global y pasa a @@unique([eventoId, nombre]) — el PDF
+  // pide explícito "sin chocar nombres entre ediciones".
+  eventoId String?
+  evento   Evento? @relation(fields: [eventoId], references: [id])
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -193,11 +404,11 @@ enum EstatusCompetencia {
 // Estado en vivo de la competencia por categoría, controlado desde el panel
 // de administración (Sección 2 "Admin Total"). Una fila por valor de Categoria.
 model EstadoCategoria {
-  categoria   Categoria           @id
-  estatus     EstatusCompetencia  @default(NO_INICIADA)
+  categoria             Categoria          @id
+  estatus               EstatusCompetencia @default(NO_INICIADA)
   // Total de rondas del bracket generado (ceil(log2(N)) al momento de crearlo),
   // para poder nombrar bien las rondas siguientes al avanzar automáticamente.
-  totalRondas Int?
+  totalRondas           Int?
   // Si esta categoría califica en Preselección con DOS presentaciones por
   // competidor en vez de una (ver PuntuacionPreseleccion.rondaPreseleccion):
   // se decide antes de arrancar Preselección (solo mientras sigue en
@@ -205,8 +416,8 @@ model EstadoCategoria {
   // después — cambiarlo a medio camino dejaría calificaciones de una
   // "forma" mezcladas con la otra. El repechaje (empate en el corte) sigue
   // siendo de una sola presentación siempre, sin importar este valor.
-  preseleccionDosRondas Boolean @default(false)
-  updatedAt   DateTime            @updatedAt
+  preseleccionDosRondas Boolean            @default(false)
+  updatedAt             DateTime           @updatedAt
 
   @@map("estado_categorias")
 }
@@ -221,13 +432,23 @@ enum EstatusEnfrentamiento {
 // staff de jueceo desde el panel de admin. Se amplía cuando se defina el
 // reglamento real de jueceo (armado de brackets, criterios de calificación).
 model Enfrentamiento {
-  id     String @id @default(uuid())
-  categoria Categoria
-  ronda  String // libre, ej. "Octavos", "Cuartos", "Semifinal", "Final"
+  id              String           @id @default(uuid())
+  // Nullable: el código nuevo ya solo escribe categoriaId/eventoId (ver
+  // abajo) — este enum viejo queda congelado con el valor que tenía cada fila
+  // al correr backfillEventoActual.ts, solo para filas de antes de la
+  // migración; las categorías creadas después de "Eventos dinámicos" no
+  // tienen equivalente en este enum y se guardan con null. Se elimina en la
+  // limpieza final (Sub-fase A.5).
+  categoria       Categoria?
+  categoriaId     String?
+  categoriaEvento CategoriaEvento? @relation(fields: [categoriaId], references: [id])
+  eventoId        String?
+  evento          Evento?          @relation(fields: [eventoId], references: [id])
+  ronda           String // libre, ej. "Octavos", "Cuartos", "Semifinal", "Final"
   // Secuencia determinística de la ronda (1, 2, 3...) para el avance
   // automático del bracket; `ronda` sigue siendo el nombre legible.
-  rondaNumero Int @default(1)
-  orden  Int    @default(0)
+  rondaNumero     Int              @default(1)
+  orden           Int              @default(0)
 
   competidorAId String?
   competidorA   Registration? @relation("EnfrentamientoCompetidorA", fields: [competidorAId], references: [id])
@@ -263,6 +484,21 @@ model Enfrentamiento {
   // desempate, igual que turnoACortadoEn/turnoBCortadoEn. Solo SUPER_ADMIN
   // (no STAFF_JUECEO) puede marcarlo.
   bailesFinalizadosEn DateTime?
+
+  // Pausa técnica (ej. falla de sonido): el SUPER_ADMIN detiene el
+  // cronómetro en vivo de /pantalla y de Competencia a la mitad de la
+  // batalla (anuncio VS, turno de A/B o espera de jueces) y lo retoma
+  // exactamente donde iba, en vez de que el tiempo real transcurrido
+  // durante la pausa cuente como si la batalla hubiera seguido corriendo
+  // (ver POST .../pausar y .../reanudar, y calcularLimites en
+  // frontend/src/app/pantalla/SecuenciaBatalla.tsx). pausadoEn: no-nulo
+  // mientras está pausada ahora mismo. pausaAcumuladaMs: suma de TODAS las
+  // pausas ya terminadas de este intento (se resta del tiempo transcurrido
+  // en calcularLimites); si se pausa más de una vez, cada reanudación suma
+  // su duración aquí antes de limpiar pausadoEn. Se reinicia a 0 al
+  // reiniciar por desempate, igual que turnoACortadoEn/turnoBCortadoEn.
+  pausadoEn        DateTime?
+  pausaAcumuladaMs Int       @default(0)
 
   // Cuántas veces se ha repetido esta MISMA pelea por empate (0 = todavía no
   // hubo empate). Estilo Red Bull BC One "sudden death": en vez de un
@@ -384,110 +620,106 @@ enum VistaPantalla {
 // Fila única (id fijo = 1) con lo que se debe proyectar ahora mismo en las
 // pantallas del evento. La pantalla pública hace poll de este endpoint.
 model PantallaEstado {
-  id                Int            @id @default(1)
-  vista             VistaPantalla  @default(APAGADA)
-  categoriaEnfocada Categoria?
-  updatedAt         DateTime       @updatedAt
+  id                  Int              @id @default(1)
+  vista               VistaPantalla    @default(APAGADA)
+  // Qué categoría se está proyectando ahora mismo (reemplaza el enum viejo
+  // Categoria — ver la misma nota de categoriaId en Registration/Enfrentamiento).
+  categoriaEnfocadaId String?
+  categoriaEnfocada   CategoriaEvento? @relation(fields: [categoriaEnfocadaId], references: [id])
+  // Nullable + no-único todavía durante la migración (Sub-fase A): sigue
+  // siendo fila única global (id: 1) hasta el backfill. En la limpieza final
+  // (Sub-fase A.5) pasa a una fila por evento, PK compuesta por eventoId.
+  eventoId            String?          @unique
+  evento              Evento?          @relation(fields: [eventoId], references: [id])
+  updatedAt           DateTime         @updatedAt
 
   @@map("pantalla_estado")
 }
 
-// Fila única (id fijo = 1): si el sistema completo (Preselección, Jueceo,
-// Brackets, Pantalla, Tablero, Control de Accesos) debe operar sobre los
-// registros del Evento de Prueba (Registration.esPrueba: true, capturados
-// sin pago desde /evento-prueba) o sobre los reales pagados con Stripe. Se
-// cambia desde un interruptor en el panel de SUPER_ADMIN — ver
-// backend/src/lib/modoEvento.ts y PATCH /api/configuracion-evento.
-model ConfiguracionEvento {
-  id         Int      @id @default(1)
-  modoPrueba Boolean  @default(false)
-  updatedAt  DateTime @updatedAt
-
-  @@map("configuracion_evento")
-}
-
 model Registration {
-  id                    String      @id @default(uuid())
+  id String @id @default(uuid())
 
   // Datos personales
-  nombres               String
-  apellidos             String
-  nombreArtistico       String
-  fechaNacimiento       DateTime
-  categoria             Categoria
-  sexo                  Sexo
-  estado                String
-  ciudad                String
-  // Único junto con esPrueba (no solo) para que la misma persona pueda tener
-  // un registro real Y uno de prueba con el mismo correo sin chocar — el
-  // staff suele probar con sus propios correos reales durante un ensayo.
-  correo                String
-  telefono              String
-  instagram             String?
-  academiaCrew          String?
-  contactoEmergencia    String?
-  nacionalidad          String
-  fotoUrl               String?
+  nombres            String
+  apellidos          String
+  nombreArtistico    String
+  fechaNacimiento    DateTime
+  // Nullable: ver la misma nota en Enfrentamiento.categoria arriba — sigue
+  // poblándose mientras el formulario público use el catálogo fijo de
+  // catalog.ts (Sub-fase B lo vuelve dinámico), pero ya no es la fuente de
+  // verdad, categoriaId lo es.
+  categoria          Categoria?
+  categoriaId        String?
+  categoriaEvento    CategoriaEvento? @relation(fields: [categoriaId], references: [id])
+  eventoId           String?
+  evento             Evento?          @relation(fields: [eventoId], references: [id])
+  sexo               Sexo
+  estado             String
+  ciudad             String
+  correo             String
+  telefono           String
+  instagram          String?
+  academiaCrew       String?
+  contactoEmergencia String?
+  nacionalidad       String
+  fotoUrl            String?
 
   // Consentimientos legales
-  aceptaReglamento      Boolean     @default(false)
-  aceptaAvisoPrivacidad Boolean     @default(false)
-  aceptaUsoImagen       Boolean     @default(false)
+  aceptaReglamento          Boolean @default(false)
+  aceptaAvisoPrivacidad     Boolean @default(false)
+  aceptaUsoImagen           Boolean @default(false)
   aceptaPoliticaCancelacion Boolean @default(false)
 
   // Boleto, paquete y pago
-  tipoBoleto            TipoBoleto
-  paqueteBase           PaqueteBase
-  workshopsSeleccionados Int[]      @default([])
-  workshopsOpenStyleSeleccionados Int[] @default([])
-  agregarOpenStyle      Boolean     @default(false)
-  precioMXNCentavos     Int
-  estatusPago           EstatusPago @default(PENDIENTE)
-  stripeSessionId       String?     @unique
-  stripePaymentIntentId String?
+  tipoBoleto                      TipoBoleto
+  // Nullable: igual que categoria arriba, sigue poblándose con el enum viejo
+  // solo mientras el valor coincida con uno de los 6 históricos; paqueteId es
+  // la fuente de verdad (Sub-fase B, "Eventos dinámicos").
+  paqueteBase                     PaqueteBase?
+  paqueteId                       String?
+  paqueteEvento                   PaqueteEvento? @relation(fields: [paqueteId], references: [id])
+  workshopsSeleccionados          Int[]          @default([])
+  workshopsOpenStyleSeleccionados Int[]          @default([])
+  agregarOpenStyle                Boolean        @default(false)
+  precioMXNCentavos               Int
+  estatusPago                     EstatusPago    @default(PENDIENTE)
+  stripeSessionId                 String?        @unique
+  stripePaymentIntentId           String?
 
   // Acceso: el QR se genera al confirmarse el pago y es reutilizable durante
   // el evento (entradas/salidas temporales), ver backend/src/routes/access.ts.
   // qrEscaneadoEn guarda el momento de la PRIMERA entrada (no se sobrescribe
   // después); estadoAcceso es la fuente de verdad del estado actual, y
   // AccesoEvento lleva el historial completo de cada entrada/salida/reingreso.
-  qrToken               String?      @unique
-  qrEscaneadoEn         DateTime?
-  estadoAcceso          EstadoAcceso @default(NO_USADO)
+  qrToken       String?      @unique
+  qrEscaneadoEn DateTime?
+  estadoAcceso  EstadoAcceso @default(NO_USADO)
 
   // ID fijo de competidor (ej. "BB-023"), asignado al confirmarse el pago.
   // Se reutiliza entre años para el mismo correo, ver backend/src/routes/stripeWebhook.ts
-  competidorId          String?     @unique
-
-  // true si este registro vino de /evento-prueba (sin pago real, ver
-  // backend/src/routes/registrationsPrueba.ts), no del formulario real con
-  // Stripe. Todo lo que arma el roster de competidores (brackets,
-  // preselección, control de accesos, vista de registros) filtra por este
-  // campo según el modo activo — ver backend/src/lib/modoEvento.ts — para
-  // que un ensayo nunca se mezcle con inscripciones reales, ni al revés.
-  esPrueba              Boolean     @default(false)
+  competidorId String? @unique
 
   // Escenario asignado durante el reparto proporcional al iniciar la
   // Preselección de su categoría (snapshot, fijado una sola vez — ver
   // POST /categorias/:categoria/preseleccion/iniciar). Null antes de que
   // arranque la Preselección o para categorías que no la usan.
-  preseleccionEscenarioId String?
-  preseleccionEscenario   Escenario? @relation(fields: [preseleccionEscenarioId], references: [id])
+  preseleccionEscenarioId     String?
+  preseleccionEscenario       Escenario? @relation(fields: [preseleccionEscenarioId], references: [id])
   // Ronda vigente de desempate en la frontera de corte (0 = calificación
   // original). Solo sube para quienes quedan empatados en el límite del
   // Top N — ver REPECHAJE_DESEMPATE y PuntuacionPreseleccion.numeroDesempate.
-  preseleccionNumeroDesempate Int @default(0)
+  preseleccionNumeroDesempate Int        @default(0)
 
-  createdAt             DateTime    @default(now())
-  updatedAt             DateTime    @updatedAt
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  enfrentamientosComoA       Enfrentamiento[] @relation("EnfrentamientoCompetidorA")
-  enfrentamientosComoB       Enfrentamiento[] @relation("EnfrentamientoCompetidorB")
-  enfrentamientosGanados     Enfrentamiento[] @relation("EnfrentamientoGanador")
-  eventosAcceso              AccesoEvento[]
-  puntuacionesPreseleccion   PuntuacionPreseleccion[]
+  enfrentamientosComoA     Enfrentamiento[]         @relation("EnfrentamientoCompetidorA")
+  enfrentamientosComoB     Enfrentamiento[]         @relation("EnfrentamientoCompetidorB")
+  enfrentamientosGanados   Enfrentamiento[]         @relation("EnfrentamientoGanador")
+  eventosAcceso            AccesoEvento[]
+  puntuacionesPreseleccion PuntuacionPreseleccion[]
 
-  @@unique([correo, esPrueba])
+  @@unique([correo])
   @@index([estatusPago])
   @@index([categoria])
   @@map("registrations")
