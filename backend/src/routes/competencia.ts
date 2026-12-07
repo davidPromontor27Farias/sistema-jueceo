@@ -610,7 +610,9 @@ competenciaRouter.get("/categorias", async (req, res) => {
     }
 
     const categorias = await prisma.categoriaEvento.findMany({
-        where: { eventoId },
+        // Las categorías PUBLICO son solo acceso de público en general, no
+        // compiten — no deben aparecer en el panel de Competencia.
+        where: { eventoId, tipoParticipacion: "COMPETIDOR" },
         orderBy: { orden: "asc" },
     });
 

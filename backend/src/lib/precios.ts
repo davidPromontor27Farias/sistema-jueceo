@@ -82,3 +82,13 @@ export function preventaVigentePorFecha(evento: Evento, ahora: Date = new Date()
     if (!evento.preventaFechaInicio || !evento.preventaFechaFin) return false;
     return ahora >= evento.preventaFechaInicio && ahora <= evento.preventaFechaFin;
 }
+
+// Reparte el total en 3 cuotas cuya SUMA es exactamente el total (sin perder
+// centavos por redondeo): las primeras 2 cuotas se redondean hacia arriba y
+// la tercera absorbe el residuo — ver CuotaAnticipo / Registration.esAnticipo.
+export function dividirEnCuotas(totalMXNCentavos: number): [number, number, number] {
+    const cuota1 = Math.ceil(totalMXNCentavos / 3);
+    const cuota2 = Math.ceil(totalMXNCentavos / 3);
+    const cuota3 = totalMXNCentavos - cuota1 - cuota2;
+    return [cuota1, cuota2, cuota3];
+}

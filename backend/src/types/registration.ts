@@ -53,6 +53,10 @@ export const registrationSchema = z.object({
     aceptaReglamento: z.boolean().default(false),
     aceptaAvisoPrivacidad: z.literal(true),
     aceptaPoliticaCancelacion: z.literal(true),
+    // Solo se honra si la categoría seleccionada tiene permiteAnticipo === true
+    // (validado server-side en el handler, ver backend/src/routes/registrations.ts)
+    // — no confiamos en este flag del cliente sin esa validación.
+    pagarPorAnticipo: z.boolean().optional(),
 });
 
 export type RegistrationInput = z.infer<typeof registrationSchema>;

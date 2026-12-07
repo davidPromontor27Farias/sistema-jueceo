@@ -50,6 +50,13 @@ model Evento {
   fechaFin    DateTime
   ubicacion   String?
 
+  // Si está en true, los registros de ESTE evento se confirman de inmediato
+  // (PAGADO) sin pasar por Stripe en absoluto — ver POST /api/registrations
+  // en backend/src/routes/registrations.ts. Por evento, no global (no
+  // confundir con el viejo ConfiguracionEvento.modoPrueba, eliminado en
+  // 20261121190736_eliminar_modo_prueba).
+  esPrueba Boolean @default(false)
+
   // Reemplaza las constantes de preventa de catalog.ts (Sub-fase B).
   preventaFechaInicio              DateTime?
   preventaFechaFin                 DateTime?
@@ -172,6 +179,10 @@ model CategoriaEvento {
   // directo en la categoría de Open Style.
   esOpenStyle       Boolean           @default(false)
   orden             Int               @default(0)
+  // Si está en true, quien se registre en esta categoría puede elegir pagar
+  // en 3 cuotas (ver Registration.esAnticipo / CuotaAnticipo) en vez del
+  // cobro completo de una sola vez.
+  permiteAnticipo   Boolean           @default(false)
 
   // --- lo que hoy es EstadoCategoria ---
   estatus               EstatusCompetencia @default(NO_INICIADA)
@@ -685,6 +696,12 @@ model Registration {
   estatusPago                     EstatusPago    @default(PENDIENTE)
   stripeSessionId                 String?        @unique
   stripePaymentIntentId           String?
+  // true si el registrante eligió pagar en 3 cuotas (ver CuotaAnticipo) en
+  // vez del cobro completo de una sola vez — solo posible si la
+  // CategoriaEvento elegida tiene permiteAnticipo === true (ver
+  // backend/src/routes/registrations.ts). precioMXNCentavos sigue siendo el
+  // TOTAL (suma de las 3 cuotas), no el monto de la primera.
+  esAnticipo                      Boolean        @default(false)
 
   // Acceso: el QR se genera al confirmarse el pago y es reutilizable durante
   // el evento (entradas/salidas temporales), ver backend/src/routes/access.ts.
@@ -718,9 +735,44 @@ model Registration {
   enfrentamientosGanados   Enfrentamiento[]         @relation("EnfrentamientoGanador")
   eventosAcceso            AccesoEvento[]
   puntuacionesPreseleccion PuntuacionPreseleccion[]
+  cuotas                   CuotaAnticipo[]
 
   @@unique([correo])
   @@index([estatusPago])
   @@index([categoria])
   @@map("registrations")
+}
+
+enum EstatusCuotaAnticipo {
+  PENDIENTE
+  PAGADO
+}
+
+enum MetodoPagoCuota {
+  STRIPE
+  MANUAL
+}
+
+// Una de las 3 cuotas de un Registration.esAnticipo === true (ver
+// dividirEnCuotas en backend/src/lib/precios.ts). La cuota 1 se cobra en el
+// mismo Checkout Session del registro (ver POST /api/registrations); las
+// cuotas 2 y 3 se cobran después con un link generado a mano por el admin
+// (ver backend/src/routes/anticipos.ts) o se marcan como pagadas MANUAL.
+model CuotaAnticipo {
+  id                    String               @id @default(cuid())
+  registrationId        String
+  registration          Registration         @relation(fields: [registrationId], references: [id])
+  numero                Int
+  montoMXNCentavos      Int
+  estatus               EstatusCuotaAnticipo @default(PENDIENTE)
+  pagadoEn              DateTime?
+  metodoPago            MetodoPagoCuota?
+  stripeSessionId       String?              @unique
+  stripePaymentIntentId String?
+  notas                 String?
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+
+  @@unique([registrationId, numero])
+  @@map("cuotas_anticipo")
 }

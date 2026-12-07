@@ -14,6 +14,7 @@ import { escenariosRouter } from "./routes/escenarios";
 import { workshopsRouter } from "./routes/workshops";
 import { eventosRouter } from "./routes/eventos";
 import { academiasRouter } from "./routes/academias";
+import { anticiposRouter } from "./routes/anticipos";
 import { origenesFrontendPermitidos } from "./lib/origenes";
 
 
@@ -71,6 +72,7 @@ app.use("/api/competencia", competenciaRouter);
 app.use("/api/workshops", workshopsRouter);
 app.use("/api/pantalla", pantallaRouter);
 app.use("/api/vista-registros", vistaRegistrosRouter);
+app.use("/api/anticipos", anticiposRouter);
 
 app.get("/health", (_req, res) =>  {
     res.json({status: "ok"});

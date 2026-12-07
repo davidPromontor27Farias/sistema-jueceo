@@ -30,7 +30,7 @@ function normalizarNombreCompleto(nombres: string, apellidos: string): string {
 // Eventos_Dinamicos (1).pdf). Si el correo ya tuvo un competidorId en OTRO
 // registro de ESTE MISMO evento (ej. se le canceló y se volvió a registrar),
 // se reutiliza para que no le queden dos folios distintos en la misma edición.
-async function confirmarPagoYAsignarCompetidorId(
+export async function confirmarPagoYAsignarCompetidorId(
     registrationId: string,
     eventoId: string,
     prefijo: string,
@@ -143,6 +143,64 @@ stripeWebhookRouter.post(
                 return res.status(400).send("Falta registrationId");
             };
 
+            const paymentIntentId = typeof session.payment_intent === "string" ? session.payment_intent : (session.payment_intent?.id ?? null);
+            const cuotaNumero = session.metadata?.cuotaNumero;
+
+            // Pago de una cuota de anticipo (cuota 2/3, o la cuota 1 generada
+            // desde /api/anticipos en vez del Checkout original) — no toca el
+            // flujo normal de abajo. Ver backend/src/routes/anticipos.ts.
+            if (cuotaNumero) {
+                let cuota = await prisma.cuotaAnticipo.findUnique({ where: { stripeSessionId: session.id } });
+                if (!cuota) {
+                    cuota = await prisma.cuotaAnticipo.findUnique({
+                        where: { registrationId_numero: { registrationId, numero: Number(cuotaNumero) } },
+                    });
+                }
+
+                if (cuota && cuota.estatus !== "PAGADO") {
+                    await prisma.cuotaAnticipo.update({
+                        where: { id: cuota.id },
+                        data: {
+                            estatus: "PAGADO",
+                            pagadoEn: new Date(),
+                            metodoPago: "STRIPE",
+                            stripePaymentIntentId: paymentIntentId,
+                        },
+                    });
+                }
+
+                // La cuota 1 otorga acceso/QR/competidorId, igual que el flujo
+                // normal — las cuotas 2 y 3 ya no tocan Registration.
+                if (cuotaNumero === "1") {
+                    const registration = await prisma.registration.findUnique({
+                        where: { id: registrationId },
+                    });
+
+                    if (registration && registration.estatusPago !== "PAGADO") {
+                        if (!registration.eventoId) {
+                            console.error(`Registration ${registrationId} sin eventoId — no se puede asignar competidorId`);
+                            return res.status(500).send("Registro sin evento asignado");
+                        }
+                        const evento = await prisma.evento.findUnique({ where: { id: registration.eventoId } });
+                        if (!evento) {
+                            console.error(`Registration ${registrationId} apunta a un evento inexistente (${registration.eventoId})`);
+                            return res.status(500).send("Evento no encontrado");
+                        }
+                        await confirmarPagoYAsignarCompetidorId(
+                            registrationId,
+                            registration.eventoId,
+                            evento.slug,
+                            registration.correo,
+                            paymentIntentId,
+                            registration.nombres,
+                            registration.apellidos,
+                        );
+                    }
+                }
+
+                return res.json({received: true});
+            }
+
             const registration = await prisma.registration.findUnique({
                 where: {id: registrationId}
             });
@@ -157,7 +215,6 @@ stripeWebhookRouter.post(
                     console.error(`Registration ${registrationId} apunta a un evento inexistente (${registration.eventoId})`);
                     return res.status(500).send("Evento no encontrado");
                 }
-                const paymentIntentId = typeof session.payment_intent === "string" ? session.payment_intent : (session.payment_intent?.id ?? null);
                 await confirmarPagoYAsignarCompetidorId(
                     registrationId,
                     registration.eventoId,

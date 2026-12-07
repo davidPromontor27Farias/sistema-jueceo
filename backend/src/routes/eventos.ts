@@ -19,6 +19,10 @@ const crearEventoSchema = z.object({
     fechaInicio: z.coerce.date(),
     fechaFin: z.coerce.date(),
     ubicacion: z.string().trim().optional(),
+    // Si está en true, los registros de este evento se confirman de inmediato
+    // sin pasar por Stripe — ver Evento.esPrueba en el schema y POST
+    // /api/registrations.
+    esPrueba: z.boolean().optional(),
 });
 
 const editarEventoSchema = z.object({
@@ -43,6 +47,9 @@ const editarEventoSchema = z.object({
     heroTitulo: z.string().trim().nullable().optional(),
     heroBullets: z.array(z.string().trim().min(1)).optional(),
     heroImagenUrl: z.string().trim().url().nullable().optional(),
+    // Por si el admin se equivocó al crear el evento y necesita corregirlo
+    // después — ver Evento.esPrueba en el schema.
+    esPrueba: z.boolean().optional(),
 });
 
 export const eventosRouter = Router();
@@ -98,6 +105,23 @@ eventosRouter.patch("/:id", requireRole("SUPER_ADMIN"), async (req, res) => {
                 error: `Ya hay un evento activo ("${otroActivo.nombre}"). Finalízalo o archívalo antes de activar este.`,
             });
         }
+
+        // No tiene sentido abrir el registro de un evento al que todavía le
+        // falta configuración mínima — ver GET /:id/completitud, que el
+        // frontend consulta de antemano para mostrar el checklist antes de
+        // que el admin intente activar a ciegas.
+        const [categoriasCount, paquetesCount, escenariosCount] = await Promise.all([
+            prisma.categoriaEvento.count({ where: { eventoId: id } }),
+            prisma.paqueteEvento.count({ where: { eventoId: id } }),
+            prisma.escenario.count({ where: { eventoId: id } }),
+        ]);
+        const faltantes: string[] = [];
+        if (categoriasCount === 0) faltantes.push("categorías");
+        if (paquetesCount === 0) faltantes.push("paquetes");
+        if (escenariosCount === 0) faltantes.push("escenarios");
+        if (faltantes.length > 0) {
+            return res.status(400).json({ error: `No se puede activar: faltan ${faltantes.join(", ")}.` });
+        }
     }
 
     try {
@@ -115,6 +139,145 @@ eventosRouter.patch("/:id", requireRole("SUPER_ADMIN"), async (req, res) => {
     }
 });
 
+// Conteos que el frontend usa para mostrar el checklist de completitud
+// (Categorías/Paquetes/Escenarios) ANTES de que el admin intente activar el
+// evento a ciegas y se tope con el 400 de PATCH /:id — ver esa validación
+// arriba, que es la fuente de verdad real.
+eventosRouter.get("/:id/completitud", requireRole("SUPER_ADMIN"), async (req, res) => {
+    const { id } = req.params;
+    if (typeof id !== "string") {
+        return res.status(400).json({ error: "Falta id" });
+    }
+    const evento = await prisma.evento.findUnique({ where: { id } });
+    if (!evento) {
+        return res.status(404).json({ error: "Evento no encontrado" });
+    }
+
+    const [categorias, paquetes, workshops, escenarios] = await Promise.all([
+        prisma.categoriaEvento.count({ where: { eventoId: id } }),
+        prisma.paqueteEvento.count({ where: { eventoId: id } }),
+        prisma.workshopEvento.count({ where: { eventoId: id } }),
+        prisma.escenario.count({ where: { eventoId: id } }),
+    ]);
+
+    return res.json({ categorias, paquetes, workshops, escenarios });
+});
+
+// Clona el catálogo de un evento (categorías, paquetes, workshops y precios
+// de preventa) hacia un evento nuevo en BORRADOR — para no tener que
+// recapturar todo a mano en cada edición nueva de la competencia. NO clona
+// registros/competidores reales ni escenarios (tarimas físicas suelen ser
+// propias del venue de cada edición) ni el estado en vivo de competencia
+// (las categorías nuevas arrancan en NO_INICIADA, sin rondas ni repechajes).
+eventosRouter.post("/:id/duplicar", requireRole("SUPER_ADMIN"), async (req, res) => {
+    const { id } = req.params;
+    if (typeof id !== "string") {
+        return res.status(400).json({ error: "Falta id" });
+    }
+
+    const original = await prisma.evento.findUnique({ where: { id } });
+    if (!original) {
+        return res.status(404).json({ error: "Evento no encontrado" });
+    }
+
+    const parsed = crearEventoSchema.safeParse(req.body);
+    if (!parsed.success) {
+        return res.status(400).json({ errors: parsed.error.flatten() });
+    }
+
+    try {
+        const [categorias, paquetes, workshops] = await Promise.all([
+            prisma.categoriaEvento.findMany({ where: { eventoId: id } }),
+            prisma.paqueteEvento.findMany({ where: { eventoId: id } }),
+            prisma.workshopEvento.findMany({ where: { eventoId: id } }),
+        ]);
+
+        const evento = await prisma.$transaction(async (tx) => {
+            const nuevoEvento = await tx.evento.create({
+                data: {
+                    ...sinIndefinidos(parsed.data),
+                    estatus: "BORRADOR",
+                    // Precios de bundle/addon y ventana de preventa — ver
+                    // PanelPrecios.tsx. Copiarlos evita volver a capturarlos
+                    // a mano en cada edición nueva; el admin los ajusta desde
+                    // ese panel si cambian.
+                    precioWorkshopBundle3MXNCentavos: original.precioWorkshopBundle3MXNCentavos,
+                    precioOpenStyleAddonMXNCentavos: original.precioOpenStyleAddonMXNCentavos,
+                    preventaFechaInicio: original.preventaFechaInicio,
+                    preventaFechaFin: original.preventaFechaFin,
+                    preventaCupoMaximo: original.preventaCupoMaximo,
+                    preventaPorcentajeDescuento: original.preventaPorcentajeDescuento,
+                    // Copia esPrueba del original para que duplicar un evento
+                    // de prueba no lo vuelva real por accidente; si el body
+                    // manda explícito esPrueba, ese valor gana.
+                    esPrueba: parsed.data.esPrueba ?? original.esPrueba,
+                },
+            });
+
+            if (categorias.length > 0) {
+                await tx.categoriaEvento.createMany({
+                    data: categorias.map((c) => ({
+                        eventoId: nuevoEvento.id,
+                        nombre: c.nombre,
+                        comentario: c.comentario,
+                        minEdad: c.minEdad,
+                        maxEdad: c.maxEdad,
+                        sexoPermitido: c.sexoPermitido,
+                        tipoParticipacion: c.tipoParticipacion,
+                        usaPreseleccion: c.usaPreseleccion,
+                        esOpenStyle: c.esOpenStyle,
+                        orden: c.orden,
+                        // Estado en vivo de competencia: NO se clona, el
+                        // evento nuevo arranca desde cero (defaults del
+                        // modelo: NO_INICIADA, totalRondas null, etc).
+                    })),
+                });
+            }
+
+            if (paquetes.length > 0) {
+                await tx.paqueteEvento.createMany({
+                    data: paquetes.map((p) => ({
+                        eventoId: nuevoEvento.id,
+                        nombre: p.nombre,
+                        descripcion: p.descripcion,
+                        tipoParticipacion: p.tipoParticipacion,
+                        precioMXNCentavos: p.precioMXNCentavos,
+                        incluyeWorkshops: p.incluyeWorkshops,
+                        esSoloWorkshops: p.esSoloWorkshops,
+                        elegiblePreventa: p.elegiblePreventa,
+                        orden: p.orden,
+                        activo: p.activo,
+                    })),
+                });
+            }
+
+            if (workshops.length > 0) {
+                await tx.workshopEvento.createMany({
+                    data: workshops.map((w) => ({
+                        eventoId: nuevoEvento.id,
+                        tipo: w.tipo,
+                        numero: w.numero,
+                        nombre: w.nombre,
+                        instructor: w.instructor,
+                        precioIndividualMXNCentavos: w.precioIndividualMXNCentavos,
+                        orden: w.orden,
+                    })),
+                });
+            }
+
+            return nuevoEvento;
+        });
+
+        return res.status(201).json({ evento });
+    } catch (error: any) {
+        if (error.code === "P2002") {
+            return res.status(409).json({ error: "Ya existe un evento con ese slug" });
+        }
+        console.error(error);
+        return res.status(500).json({ error: "No se pudo duplicar el evento" });
+    }
+});
+
 const SEXO = ["MASCULINO", "FEMENINO"] as const;
 const TIPO_PARTICIPACION = ["COMPETIDOR", "PUBLICO"] as const;
 
@@ -128,6 +291,10 @@ const crearCategoriaSchema = z.object({
     usaPreseleccion: z.boolean().default(true),
     esOpenStyle: z.boolean().default(false),
     orden: z.number().int().default(0),
+    // Si está en true, el formulario público de /registro le ofrece a quien
+    // se inscriba en esta categoría pagar en 3 cuotas — ver
+    // backend/src/routes/registrations.ts y backend/src/routes/anticipos.ts.
+    permiteAnticipo: z.boolean().optional(),
 });
 
 const editarCategoriaSchema = crearCategoriaSchema.partial();

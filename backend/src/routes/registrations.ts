@@ -1,13 +1,15 @@
 import { Router } from "express";
+import { randomUUID } from "node:crypto";
 import { registrationSchema, calcularEdad } from "../types/registration";
 import { CATEGORIAS_LABEL, codigoDescuentoValido, aplicarCodigoDescuento } from "../config/catalog";
-import { calcularPrecioTotalEvento, preventaVigentePorFecha } from "../lib/precios";
+import { calcularPrecioTotalEvento, preventaVigentePorFecha, dividirEnCuotas } from "../lib/precios";
 import { prisma } from "../lib/prisma";
 import { stripe } from "../lib/stripe";
 import { generarQrDataUrl } from "../lib/qr";
 import { registrationCreateLimiter, registrationStatusLimiter } from "../lib/rateLimit";
 import { origenesFrontendPermitidos } from "../lib/origenes";
 import { resolverEventoActivo } from "../lib/modoEvento";
+import { confirmarPagoYAsignarCompetidorId } from "./stripeWebhook";
 
 // FRONTEND_URL puede traer varios orígenes separados por coma (ver lib/origenes.ts).
 // Para armar success_url/cancel_url se usa el origen real desde el que llegó la
@@ -199,6 +201,12 @@ registrationsRouter.post("/", registrationCreateLimiter, async (req, res) => {
         codigoDescuento,
     );
 
+    // Nunca se confía en el flag del cliente: solo aplica si la categoría
+    // elegida lo permite (validado server-side aquí, no en el schema de zod).
+    // En un evento de prueba no tiene sentido fraccionar un pago que nunca
+    // va a ocurrir, así que se fuerza a false sin importar lo que mande el cliente.
+    const aplicaAnticipo = !eventoActivo.esPrueba && Boolean(data.pagarPorAnticipo) && categoriaEvento.permiteAnticipo;
+
     let registrationId: string;
     try {
         const registration = await prisma.registration.create({
@@ -229,6 +237,7 @@ registrationsRouter.post("/", registrationCreateLimiter, async (req, res) => {
                 workshopsOpenStyleSeleccionados: data.workshopsOpenStyleSeleccionados,
                 agregarOpenStyle: data.agregarOpenStyle,
                 precioMXNCentavos,
+                esAnticipo: aplicaAnticipo,
             },
         });
         registrationId = registration.id;
@@ -240,8 +249,72 @@ registrationsRouter.post("/", registrationCreateLimiter, async (req, res) => {
         return res.status(500).json({ error: "No se puedo crear el registro" });
     }
 
+    // Si aplica anticipo, el total se reparte en 3 cuotas (ver
+    // dividirEnCuotas) y solo se cobra la cuota 1 en este Checkout Session;
+    // las cuotas 2 y 3 se cobran después (ver backend/src/routes/anticipos.ts).
+    const [cuota1, cuota2, cuota3] = aplicaAnticipo
+        ? dividirEnCuotas(precioMXNCentavos)
+        : [precioMXNCentavos, 0, 0];
+
+    if (aplicaAnticipo) {
+        try {
+            await prisma.cuotaAnticipo.createMany({
+                data: [
+                    { registrationId, numero: 1, montoMXNCentavos: cuota1 },
+                    { registrationId, numero: 2, montoMXNCentavos: cuota2 },
+                    { registrationId, numero: 3, montoMXNCentavos: cuota3 },
+                ],
+            });
+        } catch (error) {
+            console.error(error);
+            await prisma.registration.delete({ where: { id: registrationId } });
+            return res.status(500).json({ error: "No se pudo crear el plan de pagos" });
+        }
+    }
+
+    // Evento de prueba: no se pasa por Stripe en absoluto — el registro se
+    // confirma de inmediato (PAGADO), sin esperar ningún webhook. El
+    // frontend no distingue: recibe la misma forma de respuesta
+    // ({ checkoutUrl }) y navega ahí directo a /registro/exito, igual que
+    // con un Checkout Session real (ver RegistroWizard.tsx).
+    if (eventoActivo.esPrueba) {
+        try {
+            const fakeSessionId = `test_${randomUUID()}`;
+            const origen = origenParaRedireccion(req.headers.origin);
+
+            await prisma.registration.update({
+                where: { id: registrationId },
+                data: { stripeSessionId: fakeSessionId },
+            });
+
+            await confirmarPagoYAsignarCompetidorId(
+                registrationId,
+                eventoActivo.id,
+                eventoActivo.slug,
+                data.correo,
+                null,
+                data.nombres,
+                data.apellidos,
+            );
+
+            const urlExito = `${origen}/registro/exito?session_id=${fakeSessionId}`;
+            return res.status(201).json({ checkoutUrl: urlExito });
+        } catch (error) {
+            console.error(error);
+            // Las cuotas (si se crearon) referencian este registro por FK —
+            // hay que borrarlas primero o el delete de abajo truena. No
+            // debería haberlas (aplicaAnticipo es siempre false en evento de
+            // prueba), pero se limpia igual por si acaso.
+            if (aplicaAnticipo) {
+                await prisma.cuotaAnticipo.deleteMany({ where: { registrationId } });
+            }
+            await prisma.registration.delete({ where: { id: registrationId } });
+            return res.status(502).json({ error: "No se pudo confirmar el registro, intenta de nuevo" });
+        }
+    }
+
     try {
-        const nombreProducto = `${paqueteEvento.nombre} — ${categoriaEvento.nombre}${data.agregarOpenStyle ? " + Open Style 1 vs 1" : ""}`;
+        const nombreProducto = `${paqueteEvento.nombre} — ${categoriaEvento.nombre}${data.agregarOpenStyle ? " + Open Style 1 vs 1" : ""}${aplicaAnticipo ? " (cuota 1 de 3)" : ""}`;
         const origen = origenParaRedireccion(req.headers.origin);
         const session = await stripe.checkout.sessions.create({
             mode: "payment",
@@ -250,7 +323,7 @@ registrationsRouter.post("/", registrationCreateLimiter, async (req, res) => {
                 {
                     price_data: {
                         currency: "mxn",
-                        unit_amount: precioMXNCentavos,
+                        unit_amount: aplicaAnticipo ? cuota1 : precioMXNCentavos,
                         product_data: {
                             name: nombreProducto,
                         },
@@ -258,7 +331,7 @@ registrationsRouter.post("/", registrationCreateLimiter, async (req, res) => {
                     quantity: 1,
                 },
             ],
-            metadata: { registrationId },
+            metadata: aplicaAnticipo ? { registrationId, cuotaNumero: "1" } : { registrationId },
             success_url: `${origen}/registro/exito?session_id={CHECKOUT_SESSION_ID}`,
             cancel_url: `${origen}/registro/cancelado`,
         });
@@ -268,9 +341,21 @@ registrationsRouter.post("/", registrationCreateLimiter, async (req, res) => {
             data: { stripeSessionId: session.id },
         });
 
+        if (aplicaAnticipo) {
+            await prisma.cuotaAnticipo.update({
+                where: { registrationId_numero: { registrationId, numero: 1 } },
+                data: { stripeSessionId: session.id },
+            });
+        }
+
         return res.status(201).json({ checkoutUrl: session.url });
     } catch (error) {
         console.error(error);
+        // Las cuotas (si se crearon) referencian este registro por FK —
+        // hay que borrarlas primero o el delete de abajo truena.
+        if (aplicaAnticipo) {
+            await prisma.cuotaAnticipo.deleteMany({ where: { registrationId } });
+        }
         await prisma.registration.delete({ where: { id: registrationId } });
         return res.status(502).json({ error: "No se pudo iniciar el pago, intenta de nuevo" });
     }
