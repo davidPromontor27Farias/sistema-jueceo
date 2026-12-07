@@ -30,6 +30,12 @@ const TARJETAS: { href: string; titulo: string; descripcion: string; roles: RolA
         descripcion: "Escanea el QR de los boletos en la entrada.",
         roles: ["SUPER_ADMIN", "STAFF_ACCESO"],
     },
+    {
+        href: "/admin/anticipos",
+        titulo: "Anticipos",
+        descripcion: "Da seguimiento a los pagos en 3 cuotas de los competidores.",
+        roles: ["SUPER_ADMIN"],
+    },
 ];
 
 export default function AdminDashboardPage() {

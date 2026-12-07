@@ -25,6 +25,7 @@ export function StepResumen({ preventaEstado }: { preventaEstado: PreventaEstado
     const workshopsSeleccionados = watch("workshopsSeleccionados") ?? [];
     const workshopsOpenStyleSeleccionados = watch("workshopsOpenStyleSeleccionados") ?? [];
     const agregarOpenStyle = watch("agregarOpenStyle") ?? false;
+    const pagarPorAnticipo = watch("pagarPorAnticipo") ?? false;
     const fotoUrl = watch("fotoUrl");
 
     const esPublico = tipoParticipacion === "PUBLICO";
@@ -54,6 +55,7 @@ export function StepResumen({ preventaEstado }: { preventaEstado: PreventaEstado
         { label: "Ciudad", valor: ciudad || "—" },
         ...(esPublico ? [] : [{ label: "Academia / Crew", valor: academiaCrew || "Ninguna" }]),
         ...(agregarOpenStyle ? [{ label: "Extra", valor: "Open Style 1 vs 1" }] : []),
+        ...(pagarPorAnticipo ? [{ label: "Forma de pago", valor: "Anticipo (3 pagos)" }] : []),
     ];
 
     return (

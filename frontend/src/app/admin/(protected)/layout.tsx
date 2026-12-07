@@ -13,6 +13,7 @@ const NAV_ITEMS: { href: string; label: string; abrev: string; roles: RolAdmin[]
     { href: "/admin/usuarios", label: "Usuarios", abrev: "US", roles: ["SUPER_ADMIN"] },
     { href: "/admin/escenarios", label: "Escenarios", abrev: "ES", roles: ["SUPER_ADMIN"] },
     { href: "/admin/pantallas", label: "Pantallas", abrev: "PT", roles: ["SUPER_ADMIN"] },
+    { href: "/admin/anticipos", label: "Anticipos", abrev: "AN", roles: ["SUPER_ADMIN"] },
     { href: "/admin/competencia", label: "Competencia", abrev: "CP", roles: ["SUPER_ADMIN", "STAFF_JUECEO"] },
     { href: "/admin/jueceo", label: "Jueceo", abrev: "JZ", roles: ["JUEZ"] },
     { href: "/admin/acceso", label: "Acceso", abrev: "AC", roles: ["SUPER_ADMIN", "STAFF_ACCESO"] },

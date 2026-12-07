@@ -73,6 +73,10 @@ export type EventoActivo = {
     heroTitulo: string | null;
     heroBullets: string[];
     heroImagenUrl: string | null;
+    // Si está en true, el registro se confirma de inmediato sin pasar por
+    // Stripe — ver backend/src/routes/registrations.ts. El botón final del
+    // wizard cambia su texto en consecuencia (ver RegistroWizard.tsx).
+    esPrueba: boolean;
 };
 
 export type CategoriaCatalogo = {
@@ -86,6 +90,9 @@ export type CategoriaCatalogo = {
     esOpenStyle: boolean;
     usaPreseleccion: boolean;
     orden: number;
+    // Si está en true, /registro ofrece pagar el acceso en 3 cuotas en vez de
+    // una sola exhibición (ver pagarPorAnticipo en RegistrationPayload).
+    permiteAnticipo: boolean;
 };
 
 export type PaqueteCatalogo = {

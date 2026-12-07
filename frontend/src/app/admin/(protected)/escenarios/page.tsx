@@ -2,10 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { RequireRol } from "../layout";
-import { getEscenarios, getEventoActivo, type Escenario } from "@/lib/adminApi";
+import { getEscenarios, getEventoActivo, type Escenario, type Evento } from "@/lib/adminApi";
 import { Alert, PageHeader } from "@/components/admin/ui";
 import { FormularioNuevoEscenario } from "@/components/admin/escenarios/FormularioNuevoEscenario";
 import { FilaEscenario } from "@/components/admin/escenarios/FilaEscenario";
+import { EventoActivoBanner } from "@/components/admin/EventoActivoBanner";
 
 export default function AdminEscenariosPage() {
     return (
@@ -17,6 +18,7 @@ export default function AdminEscenariosPage() {
 
 function EscenariosContenido() {
     const [eventoId, setEventoId] = useState<string | null>(null);
+    const [eventoActivo, setEventoActivo] = useState<Evento | null>(null);
     const [escenarios, setEscenarios] = useState<Escenario[] | null>(null);
     const [error, setError] = useState<string | null>(null);
 
@@ -39,6 +41,7 @@ function EscenariosContenido() {
                 return;
             }
             setEventoId(resultado.data.evento.id);
+            setEventoActivo(resultado.data.evento);
             recargar(resultado.data.evento.id);
         });
         return () => {
@@ -59,6 +62,8 @@ function EscenariosContenido() {
                     </>
                 }
             />
+
+            {eventoActivo && <div className="mt-4"><EventoActivoBanner evento={eventoActivo} /></div>}
 
             {error && <div className="mt-4"><Alert>{error}</Alert></div>}
 

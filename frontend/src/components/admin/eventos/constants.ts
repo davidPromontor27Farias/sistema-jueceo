@@ -22,12 +22,22 @@ export const SIGUIENTES_ESTATUS: Record<EstatusEvento, EstatusEvento[]> = {
     ARCHIVADO: ["BORRADOR"],
 };
 
-export type PanelEvento = "categorias" | "paquetes" | "workshops" | "academias" | "precios" | "contenido";
+export type PanelEvento =
+    | "categorias"
+    | "jueces"
+    | "paquetes"
+    | "workshops"
+    | "escenarios"
+    | "academias"
+    | "precios"
+    | "contenido";
 
 export const PANEL_LABEL: Record<PanelEvento, string> = {
     categorias: "Categorías",
+    jueces: "Jueces",
     paquetes: "Paquetes",
     workshops: "Workshops",
+    escenarios: "Escenarios",
     academias: "Academias",
     precios: "Precios",
     contenido: "Textos",

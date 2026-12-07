@@ -50,6 +50,10 @@ export function buildRegistrationFormSchema(catalogo: CatalogoEventoActivo) {
             workshopsSeleccionados: z.array(z.number().int().min(1).max(3)).max(3).default([]),
             workshopsOpenStyleSeleccionados: z.array(z.number().int().min(1).max(3)).max(3).default([]),
             agregarOpenStyle: z.boolean().default(false),
+            // Solo aplica si la categoría elegida tiene permiteAnticipo=true
+            // (ver StepCategoria.tsx) — paga 1/3 ahora, el resto se da
+            // seguimiento después desde Admin > Anticipos.
+            pagarPorAnticipo: z.boolean().default(false),
             codigoDescuento: z.string().trim().max(50).optional().or(z.literal("")),
             aceptaReglamento: z.boolean().optional(),
             aceptaAvisoPrivacidad: z.boolean().optional(),
@@ -103,6 +107,13 @@ export function buildRegistrationFormSchema(catalogo: CatalogoEventoActivo) {
                         code: "custom",
                         path: ["agregarOpenStyle"],
                         message: "El extra de Open Style no aplica aquí",
+                    });
+                }
+                if (data.pagarPorAnticipo && !categoria.permiteAnticipo) {
+                    ctx.addIssue({
+                        code: "custom",
+                        path: ["pagarPorAnticipo"],
+                        message: "El pago en 3 partes no aplica para esta categoría",
                     });
                 }
             }

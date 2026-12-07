@@ -26,6 +26,7 @@ export function FormularioEditarCategoria({
     const [tipoParticipacion, setTipoParticipacion] = useState<TipoParticipacion>(categoria.tipoParticipacion);
     const [usaPreseleccion, setUsaPreseleccion] = useState(categoria.usaPreseleccion);
     const [esOpenStyle, setEsOpenStyle] = useState(categoria.esOpenStyle);
+    const [permiteAnticipo, setPermiteAnticipo] = useState(categoria.permiteAnticipo);
     const [error, setError] = useState<string | null>(null);
     const [enviando, setEnviando] = useState(false);
 
@@ -47,6 +48,7 @@ export function FormularioEditarCategoria({
             tipoParticipacion,
             usaPreseleccion,
             esOpenStyle,
+            permiteAnticipo,
         });
         setEnviando(false);
 
@@ -142,6 +144,15 @@ export function FormularioEditarCategoria({
                         className="h-3.5 w-3.5 accent-boss-red"
                     />
                     Open Style
+                </label>
+                <label className="flex items-center gap-1.5 text-xs font-medium text-boss-gray">
+                    <input
+                        type="checkbox"
+                        checked={permiteAnticipo}
+                        onChange={(e) => setPermiteAnticipo(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-boss-red"
+                    />
+                    Permite anticipo (pago en 3 partes)
                 </label>
             </div>
 

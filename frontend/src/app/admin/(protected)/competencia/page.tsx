@@ -5,6 +5,7 @@ import { RequireRol } from "../layout";
 import {
     generarBracket,
     getCategoriasEstado,
+    getEventoActivo,
     getPantallaEstado,
     iniciarPreseleccion,
     patchCategoriaDosRondas,
@@ -12,12 +13,13 @@ import {
     patchPantallaEstado,
     type CategoriaEstado,
     type EstatusCompetencia,
+    type Evento,
     type PantallaEstado,
 } from "@/lib/adminApi";
 import { Alert, Badge, Button, PageHeader } from "@/components/admin/ui";
-import { PanelJueces } from "@/components/admin/competencia/PanelJueces";
 import { PanelPreseleccion } from "@/components/admin/competencia/PanelPreseleccion";
 import { PanelEnfrentamientos } from "@/components/admin/competencia/PanelEnfrentamientos";
+import { EventoActivoBanner } from "@/components/admin/EventoActivoBanner";
 
 const ESTATUS_CATEGORIA_LABEL: Record<EstatusCompetencia, string> = {
     NO_INICIADA: "No iniciada",
@@ -45,6 +47,7 @@ function CompetenciaContenido() {
     const [categorias, setCategorias] = useState<CategoriaEstado[] | null>(null);
     const [categoriaSeleccionada, setCategoriaSeleccionada] = useState<string | null>(null);
     const [pantallaEstado, setPantallaEstado] = useState<PantallaEstado | null>(null);
+    const [eventoActivo, setEventoActivo] = useState<Evento | null>(null);
     const [error, setError] = useState<string | null>(null);
 
     const cargarCategorias = async () => {
@@ -80,6 +83,20 @@ function CompetenciaContenido() {
         return () => {
             cancelado = true;
             clearInterval(id);
+        };
+    }, []);
+
+    // Solo para mostrar en el banner "Viendo evento: ..." — getCategoriasEstado
+    // ya resuelve internamente sobre el evento activo del lado del backend,
+    // esto es puramente informativo para el admin.
+    useEffect(() => {
+        let cancelado = false;
+        getEventoActivo().then((resultado) => {
+            if (cancelado || !resultado.ok) return;
+            setEventoActivo(resultado.data.evento);
+        });
+        return () => {
+            cancelado = true;
         };
     }, []);
 
@@ -175,6 +192,8 @@ function CompetenciaContenido() {
                 description="Arranca cada categoría y captura sus enfrentamientos y resultados. Al elegir una categoría también se enfoca de una vez en la pantalla pública — ya no hace falta repetirlo en Control de pantallas."
             />
 
+            {eventoActivo && <div className="mt-4"><EventoActivoBanner evento={eventoActivo} /></div>}
+
             {error && <div className="mt-4"><Alert>{error}</Alert></div>}
 
             <div className="mt-6 space-y-2.5">
@@ -237,8 +256,6 @@ function CompetenciaContenido() {
                     </div>
                 ))}
             </div>
-
-            {categoriaSeleccionada && <PanelJueces categoriaId={categoriaSeleccionada} />}
 
             {categoriaSeleccionada &&
                 (() => {

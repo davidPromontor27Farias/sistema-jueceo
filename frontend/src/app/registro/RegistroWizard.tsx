@@ -43,6 +43,7 @@ const STEPS: { title: string; fields: FieldName[] }[] = [
             "workshopsSeleccionados",
             "workshopsOpenStyleSeleccionados",
             "agregarOpenStyle",
+            "pagarPorAnticipo",
         ],
     },
     { title: "Contacto y foto", fields: ["correo", "telefono", "instagram", "contactoEmergencia", "fotoUrl"] },
@@ -112,7 +113,12 @@ function RegistroWizardForm({ catalogo }: { catalogo: CatalogoEventoActivo }) {
     const methods = useForm<z.input<typeof registrationFormSchema>, unknown, RegistrationFormValues>({
         mode: "onChange",
         resolver: zodResolver(registrationFormSchema),
-        defaultValues: { workshopsSeleccionados: [], workshopsOpenStyleSeleccionados: [], agregarOpenStyle: false },
+        defaultValues: {
+            workshopsSeleccionados: [],
+            workshopsOpenStyleSeleccionados: [],
+            agregarOpenStyle: false,
+            pagarPorAnticipo: false,
+        },
     });
     const {
         handleSubmit,
@@ -231,7 +237,11 @@ function RegistroWizardForm({ catalogo }: { catalogo: CatalogoEventoActivo }) {
                                                 disabled={isSubmitting}
                                                 className="w-full rounded-md bg-boss-red px-4 py-3.5 font-display text-lg uppercase tracking-wider text-white transition-colors hover:bg-boss-red-dark disabled:cursor-not-allowed disabled:opacity-50"
                                             >
-                                                {isSubmitting ? "Procesando..." : "Confirmar y Pagar"}
+                                                {isSubmitting
+                                                    ? "Procesando..."
+                                                    : catalogo.evento?.esPrueba
+                                                      ? "Confirmar registro"
+                                                      : "Confirmar y Pagar"}
                                             </button>
                                         ) : (
                                             <button

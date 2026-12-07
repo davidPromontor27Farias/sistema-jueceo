@@ -36,6 +36,15 @@ export function FilaCategoria({
         onCambio();
     };
 
+    const togglePermiteAnticipo = async () => {
+        setError(null);
+        const resultado = await updateCategoriaEvento(eventoId, categoria.id, {
+            permiteAnticipo: !categoria.permiteAnticipo,
+        });
+        if (!resultado.ok) setError(resultado.error);
+        onCambio();
+    };
+
     const cambiarTipoParticipacion = async (tipoParticipacion: TipoParticipacion) => {
         setError(null);
         const resultado = await updateCategoriaEvento(eventoId, categoria.id, { tipoParticipacion });
@@ -99,6 +108,15 @@ export function FilaCategoria({
                         className="h-3.5 w-3.5 accent-boss-red"
                     />
                     Open Style
+                </label>
+                <label className="flex items-center gap-1.5 text-xs font-medium text-boss-gray">
+                    <input
+                        type="checkbox"
+                        checked={categoria.permiteAnticipo}
+                        onChange={togglePermiteAnticipo}
+                        className="h-3.5 w-3.5 accent-boss-red"
+                    />
+                    Anticipo
                 </label>
                 <Button onClick={() => setEditando(true)} className="px-2 py-1">
                     Editar

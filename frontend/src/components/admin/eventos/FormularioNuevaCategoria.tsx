@@ -12,6 +12,7 @@ export function FormularioNuevaCategoria({ eventoId, onCreada }: { eventoId: str
     const [maxEdad, setMaxEdad] = useState("");
     const [tipoParticipacion, setTipoParticipacion] = useState<TipoParticipacion>("COMPETIDOR");
     const [esOpenStyle, setEsOpenStyle] = useState(false);
+    const [permiteAnticipo, setPermiteAnticipo] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [enviando, setEnviando] = useState(false);
 
@@ -26,6 +27,7 @@ export function FormularioNuevaCategoria({ eventoId, onCreada }: { eventoId: str
             maxEdad: maxEdad ? Number(maxEdad) : null,
             tipoParticipacion,
             esOpenStyle,
+            permiteAnticipo,
         });
         setEnviando(false);
 
@@ -39,6 +41,7 @@ export function FormularioNuevaCategoria({ eventoId, onCreada }: { eventoId: str
         setMaxEdad("");
         setTipoParticipacion("COMPETIDOR");
         setEsOpenStyle(false);
+        setPermiteAnticipo(false);
         onCreada();
     };
 
@@ -90,6 +93,15 @@ export function FormularioNuevaCategoria({ eventoId, onCreada }: { eventoId: str
                     className="h-3.5 w-3.5 accent-boss-red"
                 />
                 Open Style
+            </label>
+            <label className="flex items-center gap-1.5 pb-2.5 text-xs font-medium text-boss-gray">
+                <input
+                    type="checkbox"
+                    checked={permiteAnticipo}
+                    onChange={(e) => setPermiteAnticipo(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-boss-red"
+                />
+                Permite anticipo (pago en 3 partes)
             </label>
             <Button type="submit" disabled={enviando}>
                 {enviando ? "Agregando..." : "Agregar"}

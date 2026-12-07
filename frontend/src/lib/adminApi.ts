@@ -35,6 +35,9 @@ export type Evento = {
     fechaInicio: string;
     fechaFin: string;
     ubicacion: string | null;
+    // Si está en true, los registros de este evento se confirman de
+    // inmediato sin pasar por Stripe — ver backend/src/routes/registrations.ts.
+    esPrueba: boolean;
     precioWorkshopBundle3MXNCentavos: number | null;
     precioOpenStyleAddonMXNCentavos: number | null;
     preventaFechaInicio: string | null;
@@ -73,6 +76,10 @@ export type CategoriaEvento = {
     // /categorias/:categoriaId en el backend) — una vez arrancada la
     // Preselección queda fijo para esa categoría.
     preseleccionDosRondas: boolean;
+    // Habilita, para esta categoría, la opción de pagar el acceso en 3 partes
+    // (anticipo) al registrarse — ver pagarPorAnticipo en el POST de
+    // /registro y la sección Admin > Anticipos.
+    permiteAnticipo: boolean;
 };
 // Versión liviana que manda GET /api/competencia/categorias (pantalla/resultados/competencia).
 export type CategoriaEstado = {
@@ -288,8 +295,34 @@ export function getEventoActivo() {
     return adminFetch<{ evento: Evento | null }>("/api/eventos/activo");
 }
 
-export function createEvento(data: { nombre: string; slug: string; fechaInicio: string; fechaFin: string; ubicacion?: string }) {
+export function createEvento(data: {
+    nombre: string;
+    slug: string;
+    fechaInicio: string;
+    fechaFin: string;
+    ubicacion?: string;
+    esPrueba?: boolean;
+}) {
     return adminFetch<{ evento: Evento }>("/api/eventos", { method: "POST", body: JSON.stringify(data) });
+}
+
+// Checklist de completitud antes de activar un evento (ver botón "Pasar a
+// Activo" en FilaEvento.tsx) — el backend bloquea la activación si falta
+// alguno de estos, esto solo es para mostrarlo de antemano.
+export type CompletitudEvento = { categorias: number; paquetes: number; workshops: number; escenarios: number };
+
+export function getCompletitudEvento(id: string) {
+    return adminFetch<CompletitudEvento>(`/api/eventos/${id}/completitud`);
+}
+
+// Clona categorías, paquetes, workshops y precios de preventa de un evento
+// existente hacia un evento nuevo en BORRADOR — ver FormularioNuevoEvento.tsx
+// (modo "duplicar"). No clona registros reales ni escenarios.
+export function duplicarEvento(
+    id: string,
+    data: { nombre: string; slug: string; fechaInicio: string; fechaFin: string; ubicacion?: string },
+) {
+    return adminFetch<{ evento: Evento }>(`/api/eventos/${id}/duplicar`, { method: "POST", body: JSON.stringify(data) });
 }
 
 export function updateEvento(
@@ -300,6 +333,7 @@ export function updateEvento(
         fechaFin: string;
         ubicacion: string | null;
         estatus: EstatusEvento;
+        esPrueba: boolean;
         precioWorkshopBundle3MXNCentavos: number | null;
         precioOpenStyleAddonMXNCentavos: number | null;
         preventaFechaInicio: string | null;
@@ -331,6 +365,7 @@ export function createCategoriaEvento(
         usaPreseleccion?: boolean;
         esOpenStyle?: boolean;
         orden?: number;
+        permiteAnticipo?: boolean;
     },
 ) {
     return adminFetch<{ categoria: CategoriaEvento }>(`/api/eventos/${eventoId}/categorias`, {
@@ -352,6 +387,7 @@ export function updateCategoriaEvento(
         usaPreseleccion: boolean;
         esOpenStyle: boolean;
         orden: number;
+        permiteAnticipo: boolean;
     }>,
 ) {
     return adminFetch<{ categoria: CategoriaEvento }>(`/api/eventos/${eventoId}/categorias/${categoriaId}`, {
@@ -958,5 +994,51 @@ export function bloquearAcceso(qrToken: string, bloquear: boolean) {
     return adminFetch<{ ok: true; id: string } & DatosPersonaStaff & DetallePaqueteStaff>("/api/access/bloquear", {
         method: "POST",
         body: JSON.stringify({ qrToken, bloquear }),
+    });
+}
+
+// Anticipo: el competidor paga su acceso en 3 cuotas en vez de una sola
+// exhibición, solo disponible en categorías con permiteAnticipo activo (ver
+// CategoriaEvento.permiteAnticipo arriba). Esta sección es el panel de
+// seguimiento para el staff — generar un nuevo link de pago por cuota o
+// marcarla como pagada manualmente (ej. transferencia/efectivo).
+export type EstatusCuotaAnticipo = "PENDIENTE" | "PAGADO";
+export type MetodoPagoCuota = "STRIPE" | "MANUAL" | null;
+
+export type CuotaAnticipo = {
+    numero: number;
+    montoMXNCentavos: number;
+    estatus: EstatusCuotaAnticipo;
+    pagadoEn: string | null;
+    metodoPago: MetodoPagoCuota;
+};
+
+export type Anticipo = {
+    registrationId: string;
+    nombres: string;
+    apellidos: string;
+    correo: string;
+    telefono: string;
+    competidorId: string | null;
+    categoriaNombre: string;
+    totalMXNCentavos: number;
+    cuotas: CuotaAnticipo[];
+};
+
+export function getAnticipos(eventoId?: string) {
+    const query = eventoId ? `?eventoId=${eventoId}` : "";
+    return adminFetch<{ anticipos: Anticipo[] }>(`/api/anticipos${query}`);
+}
+
+export function generarLinkCuota(registrationId: string, numero: number) {
+    return adminFetch<{ checkoutUrl: string }>(`/api/anticipos/${registrationId}/cuotas/${numero}/link`, {
+        method: "POST",
+    });
+}
+
+export function marcarCuotaPagada(registrationId: string, numero: number, notas?: string) {
+    return adminFetch<{ cuota: CuotaAnticipo }>(`/api/anticipos/${registrationId}/cuotas/${numero}`, {
+        method: "PATCH",
+        body: JSON.stringify({ notas }),
     });
 }

@@ -24,6 +24,7 @@ export function StepCategoria() {
     const workshopsSeleccionados = watch("workshopsSeleccionados") ?? [];
     const workshopsOpenStyleSeleccionados = watch("workshopsOpenStyleSeleccionados") ?? [];
     const agregarOpenStyle = watch("agregarOpenStyle") ?? false;
+    const pagarPorAnticipo = watch("pagarPorAnticipo") ?? false;
 
     const esPublico = tipoParticipacion === "PUBLICO";
 
@@ -103,6 +104,9 @@ export function StepCategoria() {
                             const categoria = catalogo.categorias.find((c) => c.id === e.target.value);
                             if (categoria?.esOpenStyle) {
                                 setValue("agregarOpenStyle", false, { shouldValidate: false });
+                            }
+                            if (!categoria?.permiteAnticipo) {
+                                setValue("pagarPorAnticipo", false, { shouldValidate: false });
                             }
                         },
                     })}
@@ -294,6 +298,31 @@ export function StepCategoria() {
                 <div className="flex items-center justify-between rounded-md border border-boss-red/40 bg-boss-red/10 px-4 py-3">
                     <span className="text-sm font-semibold uppercase tracking-wide text-white">Costo total</span>
                     <span className="font-display text-lg text-boss-red">{formatearMXN(precioTotal)}</span>
+                </div>
+            )}
+
+            {categoriaSeleccionada?.permiteAnticipo && (
+                <div className="rounded-lg border border-boss-border bg-boss-black/40 p-4">
+                    <label className="flex items-start gap-3 text-sm text-foreground">
+                        <input
+                            type="checkbox"
+                            className="mt-0.5 h-4 w-4 accent-boss-red"
+                            checked={pagarPorAnticipo}
+                            onChange={(e) => setValue("pagarPorAnticipo", e.target.checked, { shouldValidate: true })}
+                        />
+                        <span>
+                            <span className="font-semibold text-white">Pagar en 3 partes (anticipo)</span>
+                            <br />
+                            Paga 1/3 ahora para asegurar tu lugar; te daremos seguimiento para completar las otras 2
+                            cuotas más adelante. El monto total es el mismo, solo se divide en 3 pagos.
+                        </span>
+                    </label>
+                    {pagarPorAnticipo && paqueteSeleccionado && (
+                        <p className="mt-2 text-xs text-boss-gray">
+                            Hoy pagarás aprox. <span className="font-semibold text-boss-green">{formatearMXN(Math.round(precioTotal / 3))}</span>{" "}
+                            (1/3 del total). El monto exacto de cada cuota se confirma al generar tu pago.
+                        </p>
+                    )}
                 </div>
             )}
         </>
