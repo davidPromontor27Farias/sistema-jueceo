@@ -4,3 +4,12 @@ node_modules/
 dist/
 *.log
 
+# Herramientas locales de Claude Code (no son parte de la app)
+.agents/
+.claude/
+skills-lock.json
+
+# Capturas temporales de verificacion
+admin-full.png
+admin-collapsed.png
+
