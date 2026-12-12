@@ -21,13 +21,19 @@ const nextConfig: NextConfig = {
   // ruta relativa y esta regla no se llega a disparar.
   async rewrites() {
     const backendUrl = process.env.BACKEND_URL;
-    if (!backendUrl) return [];
-    return [
-      {
+    const rules = [];
+    if (backendUrl) {
+      rules.push({
         source: "/api/:path*",
         destination: `${backendUrl}/api/:path*`,
-      },
-    ];
+      });
+    }
+    // Sirve el manual de usuario estático en una ruta sin extensión .html.
+    rules.push({
+      source: "/manual-usuario",
+      destination: "/manual-usuario.html",
+    });
+    return rules;
   },
 };
 
