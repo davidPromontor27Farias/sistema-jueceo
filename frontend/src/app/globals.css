@@ -425,3 +425,46 @@ body {
 .animate-deriva-b {
   animation: deriva-mancha-b 17s ease-in-out infinite;
 }
+
+/* Tarjeta de podio del home (ver frontend/src/components/home/TarjetaPodio.tsx):
+   textura de grano tipo asfalto + brillo holográfico que sigue el cursor solo
+   sobre la foto del campeón. El grano es un SVG feTurbulence inline (sin
+   petición de red) para que html-to-image lo incluya tal cual al exportar. */
+.textura-grano {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+  opacity: 0.1;
+  mix-blend-mode: overlay;
+}
+
+/* --hx/--hy (0%-100%) los escribe JS directo en el nodo en cada mousemove
+   (ver useBrilloHolografico en TarjetaPodio.tsx) — nunca pasan por estado de
+   React, serían 8 tarjetas re-renderizando en cada frame. Sin hover/foco el
+   brillo queda invisible; sólo se nota al mover el cursor sobre el campeón. */
+.brillo-holografico {
+  --hx: 50%;
+  --hy: 50%;
+  background: radial-gradient(
+    circle at var(--hx) var(--hy),
+    rgba(255, 255, 255, 0.55) 0%,
+    rgba(255, 255, 255, 0.12) 28%,
+    transparent 60%
+  );
+  opacity: 0;
+  mix-blend-mode: color-dodge;
+  transition: opacity 0.25s ease-out;
+}
+
+.group:hover .brillo-holografico,
+.group:focus-within .brillo-holografico {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brillo-holografico {
+    display: none;
+  }
+
+  .tarjeta-podio-cara {
+    transition-duration: 0.01ms !important;
+  }
+}
